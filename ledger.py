@@ -7,7 +7,8 @@ hand-editable and covered by the nightly backup.
 
 Rows are facts about what happened. They are never pasted into the prompt
 raw: `brief.py` shows the coach summaries computed here (latest value, trend,
-records, the day's meals and totals), so the arithmetic is done by code.
+records, the day's meals and totals), so the arithmetic is done by code. For
+anything further back the coach calls the read-only tools in `coach_tools.py`.
 """
 
 from __future__ import annotations

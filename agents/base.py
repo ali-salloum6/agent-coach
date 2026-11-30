@@ -23,6 +23,9 @@ class AgentConfig:
     # Prompt for memory v2 (cards plus a live data block); None means the
     # agent has no v2 prompt and keeps the v1 one.
     system_prompt_template_v2: str | None = None
+    # Under memory v2, the reply model may call the read-only log tools in
+    # `coach_tools.py` (food, body readings, lifts, events, a calculator).
+    log_tools: bool = False
 
     def build_system_prompt(self, memory: str, *, v2: bool = False) -> str:
         memory_section = memory.strip() if memory.strip() else "(nothing yet)"

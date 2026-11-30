@@ -24,6 +24,7 @@ from telegram.request import HTTPXRequest
 from telegram.error import BadRequest, NetworkError, TelegramError, TimedOut
 
 import attachments
+import coach_tools
 import config
 import ledger
 import llm
@@ -682,6 +683,27 @@ def _attachment_memory_summary(ts: str, items: list[dict]) -> str:
     return "\n".join(lines)
 
 
+# Draft line shown while a log tool runs.
+TOOL_DRAFT_LABELS = {
+    "food_days": "Checking the food log",
+    "find_food": "Searching the food log",
+    "metric_history": "Checking body readings",
+    "lift_history": "Checking lift history",
+    "events": "Checking events",
+    "calculate": "Calculating",
+}
+
+
+def _tool_kwargs() -> dict:
+    """Log tools for the reply, for agents that have them under memory v2."""
+    if not (memory_v2.enabled() and AGENT.log_tools):
+        return {}
+    return {
+        "tools": coach_tools.SCHEMAS,
+        "run_tool": lambda name, arguments: coach_tools.run(AGENT.slug, name, arguments),
+    }
+
+
 async def _conversation_reply(
     update: Update,
     ctx: ContextTypes.DEFAULT_TYPE,
@@ -701,6 +723,7 @@ async def _conversation_reply(
         # two memory steps must not work from the same stale food log.
         await _wait_for_memory_writes(update)
     request_messages = _request_messages(update, memory_user_text)
+    tool_kwargs = _tool_kwargs()
 
     await _safe_send_action(update)
 
@@ -730,8 +753,16 @@ async def _conversation_reply(
                 web_search=web_search,
                 response_meta=response_meta,
                 allow_fallback=allow_fallback,
+                **tool_kwargs,
             ):
-                if kind == "reasoning":
+                if kind == "reset":
+                    # Text before a tool call ("let me check") is not the answer.
+                    reply_parts.clear()
+                    continue
+                if kind == "tool":
+                    reasoning_parts.append(f"**{TOOL_DRAFT_LABELS.get(delta, 'Checking the logs')}**\n\n")
+                    pending_chars += STREAM_FLUSH_MIN_CHARS
+                elif kind == "reasoning":
                     # Only shown in the draft until the answer starts; never stored.
                     if reply_parts:
                         continue
@@ -780,6 +811,7 @@ async def _conversation_reply(
                                 web_search=web_search,
                                 response_meta=response_meta,
                                 allow_fallback=allow_fallback,
+                                **tool_kwargs,
                             )
                             break
                         except httpx.ReadError:
@@ -838,6 +870,7 @@ async def _conversation_reply(
                 web_search=web_search,
                 response_meta=response_meta,
                 allow_fallback=allow_fallback,
+                **tool_kwargs,
             )
         except httpx.HTTPStatusError as e:
             msg = _format_openrouter_http_error_for_telegram(e, model=session.get("model"))
@@ -857,6 +890,7 @@ async def _conversation_reply(
                     web_search=web_search,
                     response_meta=response_meta,
                     allow_fallback=allow_fallback,
+                    **tool_kwargs,
                 )
             except httpx.ReadError:
                 log.exception("LLM call failed after retry")

@@ -62,6 +62,10 @@ The prompt is assembled from two parts:
   totals, tripwire status, non-expired recent notes, and archive matches for
   names mentioned in the message.
 
+For anything the live block does not show, the gym coach calls read-only
+tools during its reply (`coach_tools.py`): daily food totals for a range,
+food found by name, metric, lift and event history, and a calculator.
+
 ## Saving
 
 `writer_v2.py` runs after each reply. A model call reads the exchange and

@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 
 import httpx
 
@@ -99,7 +100,12 @@ def _without_images(messages: list[dict]) -> list[dict]:
 
 
 def _build_request_body(
-    messages: list[dict], model: str, web_search: bool, effort: str | None = None
+    messages: list[dict],
+    model: str,
+    web_search: bool,
+    effort: str | None = None,
+    tools: list[dict] | None = None,
+    tool_choice: str | None = None,
 ) -> dict:
     body: dict = {
         "model": model,
@@ -111,6 +117,10 @@ def _build_request_body(
     }
     if web_search:
         body["plugins"] = [{"id": "web"}]
+    if tools:
+        body["tools"] = tools
+        if tool_choice:
+            body["tool_choice"] = tool_choice
     if reasoning := _reasoning_for_model(model):
         # `effort` lowers the configured effort for background calls (the
         # memory step) on models that take one; it never adds reasoning.
@@ -144,30 +154,32 @@ def is_capacity_error(message: str) -> bool:
     return bool(_CAPACITY_ERROR_RE.search(message or ""))
 
 
-async def chat(
+async def _chat_once(
     messages: list[dict],
-    model: str = config.DEFAULT_MODEL,
-    web_search: bool = False,
-    response_meta: dict | None = None,
-    allow_fallback: bool = True,
-    timeout_seconds: float = 120.0,
-    reasoning_effort_override: str | None = None,
-) -> str:
-    """Send messages to OpenRouter and return the assistant's reply text.
-    If response_meta is provided and a 429 fallback was used, sets
-    response_meta["fallback_used"] = (original_model, fallback_model).
-    `timeout_seconds` controls the per-request httpx timeout (default 120s;
-    bumped to ~300s for the structured memory writer where Gemini Pro can
-    take longer when reasoning is medium/high).
+    state: dict,
+    *,
+    web_search: bool,
+    response_meta: dict | None,
+    allow_fallback: bool,
+    timeout_seconds: float,
+    reasoning_effort_override: str | None,
+    tools: list[dict] | None = None,
+    tool_choice: str | None = None,
+) -> dict:
+    """One request; returns the assistant message dict.
+
+    `state` holds "model" and "fell_back" so a fallback sticks for the
+    remaining rounds of a tool-call exchange.
     """
     headers = _request_headers()
-    current_model = model
-    requested_model = model
-    fell_back = False
+    requested_model = state.setdefault("requested", state["model"])
 
     async with _httpx_client(timeout_seconds) as client:
         while True:
-            body = _build_request_body(messages, current_model, web_search, reasoning_effort_override)
+            current_model = state["model"]
+            body = _build_request_body(
+                messages, current_model, web_search, reasoning_effort_override, tools, tool_choice
+            )
             resp = await client.post(config.OPENROUTER_BASE_URL, json=body, headers=headers)
             if resp.is_error:
                 log.error(
@@ -178,7 +190,7 @@ async def chat(
                 )
                 if (
                     resp.status_code == 429
-                    and not fell_back
+                    and not state.get("fell_back")
                     and (fallback := _fallback_for_429(current_model, allow_fallback=allow_fallback))
                 ):
                     log.warning(
@@ -188,16 +200,22 @@ async def chat(
                     )
                     if response_meta is not None:
                         response_meta["fallback_used"] = (requested_model, fallback)
-                    current_model = fallback
-                    fell_back = True
+                    state["model"] = fallback
+                    state["fell_back"] = True
+                    continue
+                if resp.status_code == 404 and tools and _no_tool_support(resp.text):
+                    log.warning("%s does not take tools; retrying without them", current_model)
+                    tools = None
+                    state["tools_dropped"] = True
                     continue
                 resp.raise_for_status()
             data = resp.json()
             try:
                 # OpenAI-style response (what we normally expect from OpenRouter).
-                choices = data["choices"]
-                raw_content = choices[0]["message"]["content"]
-                return _assistant_content_to_text(raw_content)
+                message = data["choices"][0]["message"]
+                if not isinstance(message, dict):
+                    raise TypeError("message is not an object")
+                return message
             except (KeyError, IndexError, TypeError) as e:
                 # Providers sometimes return a success HTTP code but an error-shaped JSON
                 # that doesn't include `choices` (which would otherwise raise KeyError).
@@ -218,7 +236,7 @@ async def chat(
                             current_model,
                             msg,
                         )
-                        if is_capacity_error(msg) and not fell_back and (
+                        if is_capacity_error(msg) and not state.get("fell_back") and (
                             fallback := _fallback_for_429(current_model, allow_fallback=allow_fallback)
                         ):
                             log.warning(
@@ -228,8 +246,8 @@ async def chat(
                             )
                             if response_meta is not None:
                                 response_meta["fallback_used"] = (requested_model, fallback)
-                            current_model = fallback
-                            fell_back = True
+                            state["model"] = fallback
+                            state["fell_back"] = True
                             continue
                         raise RuntimeError(f"OpenRouter error: {msg}") from e
                     log.error(
@@ -248,6 +266,99 @@ async def chat(
                 raise RuntimeError(
                     "OpenRouter response missing 'choices' (unexpected format)"
                 ) from e
+
+
+
+
+# A tool runner takes the tool name and its raw JSON arguments and returns the
+# result text. Tool-call rounds per reply are capped; the last round is asked
+# to answer with what it has.
+ToolRunner = Callable[[str, str], str]
+MAX_TOOL_ROUNDS = 6
+
+
+def _no_tool_support(error_text: str) -> bool:
+    return bool(re.search(r"tool", error_text or "", re.I))
+
+
+async def _run_tool(run_tool: ToolRunner, call: dict) -> str:
+    function = call.get("function") or {}
+    name = function.get("name") or ""
+    try:
+        result = run_tool(name, function.get("arguments") or "{}")
+        if inspect.isawaitable(result):
+            result = await result
+        return str(result)
+    except Exception as exc:  # a broken tool must not end the reply
+        log.exception("Tool %s failed", name)
+        return json.dumps({"error": f"tool failed: {type(exc).__name__}"})
+
+
+def _tool_round_message(content: str, tool_calls: list[dict], reasoning_details: list | None) -> dict:
+    """The assistant turn that asked for tools, as sent back to the model."""
+    message: dict = {"role": "assistant", "content": content or None, "tool_calls": tool_calls}
+    if reasoning_details:
+        # Some providers need their reasoning back to continue after a tool call.
+        message["reasoning_details"] = reasoning_details
+    return message
+
+
+def _tool_args(tools: list[dict] | None, run_tool: ToolRunner | None, rounds: int) -> tuple[list[dict] | None, str | None]:
+    """Tools and tool_choice for the next round."""
+    if not tools or run_tool is None:
+        return None, None
+    # Tools stay defined after the cap, since the history now holds tool calls.
+    return tools, ("none" if rounds >= MAX_TOOL_ROUNDS else None)
+
+
+async def chat(
+    messages: list[dict],
+    model: str = config.DEFAULT_MODEL,
+    web_search: bool = False,
+    response_meta: dict | None = None,
+    allow_fallback: bool = True,
+    timeout_seconds: float = 120.0,
+    reasoning_effort_override: str | None = None,
+    tools: list[dict] | None = None,
+    run_tool: ToolRunner | None = None,
+) -> str:
+    """Send messages to OpenRouter and return the assistant's reply text.
+    If response_meta is provided and a 429 fallback was used, sets
+    response_meta["fallback_used"] = (original_model, fallback_model).
+    `timeout_seconds` controls the per-request httpx timeout (default 120s;
+    bumped to ~300s for the structured memory writer where Gemini Pro can
+    take longer when reasoning is medium/high).
+    With `tools` and `run_tool`, tool calls are run and their results sent
+    back until the model answers in text.
+    """
+    state: dict = {"model": model}
+    messages = list(messages)
+    rounds = 0
+    while True:
+        round_tools, choice = _tool_args(tools, run_tool, rounds)
+        if state.get("tools_dropped"):
+            round_tools, choice = None, None
+        message = await _chat_once(
+            messages,
+            state,
+            web_search=web_search,
+            response_meta=response_meta,
+            allow_fallback=allow_fallback,
+            timeout_seconds=timeout_seconds,
+            reasoning_effort_override=reasoning_effort_override,
+            tools=round_tools,
+            tool_choice=choice,
+        )
+        text = _assistant_content_to_text(message.get("content"))
+        calls = message.get("tool_calls") or []
+        if not calls or not round_tools or choice == "none":
+            return text
+        messages.append(_tool_round_message(text, calls, message.get("reasoning_details")))
+        for call in calls:
+            messages.append(
+                {"role": "tool", "tool_call_id": call.get("id"), "content": await _run_tool(run_tool, call)}
+            )
+        rounds += 1
 
 
 async def get_openrouter_credits() -> dict:
@@ -312,17 +423,57 @@ async def get_openrouter_key_info() -> dict:
         }
 
 
+def _merge_reasoning_details(merged: list[dict], chunk: list) -> None:
+    """Fold streamed reasoning_details pieces into whole entries by index."""
+    for piece in chunk:
+        if not isinstance(piece, dict):
+            continue
+        index = piece.get("index")
+        target = next((m for m in merged if index is not None and m.get("index") == index
+                       and m.get("type") == piece.get("type")), None)
+        if target is None:
+            merged.append(dict(piece))
+            continue
+        for key, value in piece.items():
+            if key in ("text", "summary", "data") and isinstance(value, str) and isinstance(target.get(key), str):
+                target[key] += value
+            elif key not in target or target[key] in (None, ""):
+                target[key] = value
+
+
+def _merge_tool_call_deltas(calls: dict[int, dict], deltas: list) -> None:
+    """Tool calls stream as fragments keyed by index; join them."""
+    for piece in deltas:
+        if not isinstance(piece, dict):
+            continue
+        index = piece.get("index", len(calls))
+        call = calls.setdefault(index, {"id": None, "type": "function", "function": {"name": "", "arguments": ""}})
+        if piece.get("id"):
+            call["id"] = piece["id"]
+        function = piece.get("function") or {}
+        if function.get("name"):
+            call["function"]["name"] += function["name"]
+        if function.get("arguments"):
+            call["function"]["arguments"] += function["arguments"]
+
+
 async def _chat_stream_attempt(
     messages: list[dict],
     model: str,
     web_search: bool,
-) -> AsyncIterator[tuple[str, str]]:
+    tools: list[dict] | None = None,
+    tool_choice: str | None = None,
+) -> AsyncIterator[tuple[str, object]]:
     """Single attempt at streaming; may raise httpx.HTTPStatusError on 429.
-    Yields ("reasoning", text) and ("content", text) deltas.
+    Yields ("reasoning", text) and ("content", text) deltas, then one
+    ("_end", {"tool_calls": [...], "reasoning_details": [...]}) when the
+    stream finishes.
     """
-    body = _build_request_body(messages, model, web_search)
+    body = _build_request_body(messages, model, web_search, tools=tools, tool_choice=tool_choice)
     body["stream"] = True
     headers = _request_headers()
+    tool_calls: dict[int, dict] = {}
+    reasoning_details: list[dict] = []
 
     async with _httpx_client(120) as client:
         async with client.stream(
@@ -366,6 +517,10 @@ async def _chat_stream_attempt(
                 if not choices:
                     continue
                 delta = choices[0].get("delta") or {}
+                if delta.get("tool_calls"):
+                    _merge_tool_call_deltas(tool_calls, delta["tool_calls"])
+                if isinstance(delta.get("reasoning_details"), list):
+                    _merge_reasoning_details(reasoning_details, delta["reasoning_details"])
                 # OpenRouter puts readable reasoning (OpenAI sends summaries) in
                 # `reasoning`; `reasoning_details` repeats it plus encrypted parts.
                 reasoning = delta.get("reasoning")
@@ -386,37 +541,43 @@ async def _chat_stream_attempt(
                         if text:
                             yield ("content", text)
 
+    calls = []
+    for index in sorted(tool_calls):
+        call = tool_calls[index]
+        if not call["function"]["name"]:
+            continue
+        call["id"] = call["id"] or f"call_{index}"
+        calls.append(call)
+    yield ("_end", {"tool_calls": calls, "reasoning_details": reasoning_details})
 
-async def chat_stream(
+
+async def _chat_stream_round(
     messages: list[dict],
-    model: str = config.DEFAULT_MODEL,
-    web_search: bool = False,
-    response_meta: dict | None = None,
-    allow_fallback: bool = True,
-) -> AsyncIterator[tuple[str, str]]:
-    """Stream (kind, text) deltas from OpenRouter chat completions SSE endpoint,
-    where kind is "reasoning" or "content".
-    On 429 rate limit, retries once with the configured fallback model.
-    If response_meta is provided and fallback was used, sets
-    response_meta["fallback_used"] = (original_model, fallback_model).
-    """
-    current_model = model
-    requested_model = model
-    fallback_used = False
-
+    state: dict,
+    web_search: bool,
+    response_meta: dict | None,
+    allow_fallback: bool,
+    tools: list[dict] | None,
+    tool_choice: str | None,
+) -> AsyncIterator[tuple[str, object]]:
+    """One streamed request, retried once on a fallback model (429 or capacity)
+    or without tools when the model takes none, if nothing was yielded yet."""
+    requested_model = state.setdefault("requested", state["model"])
     while True:
         yielded = False
+        current_model = state["model"]
         try:
             async for delta in _chat_stream_attempt(
-                messages, current_model, web_search
+                messages, current_model, web_search, tools, tool_choice
             ):
-                yielded = True
+                if delta[0] != "_end":
+                    yielded = True
                 yield delta
             return
         except RuntimeError as e:
             if (
                 not yielded
-                and not fallback_used
+                and not state.get("fell_back")
                 and is_capacity_error(str(e))
                 and (fallback := _fallback_for_429(current_model, allow_fallback=allow_fallback))
             ):
@@ -427,14 +588,14 @@ async def chat_stream(
                 )
                 if response_meta is not None:
                     response_meta["fallback_used"] = (requested_model, fallback)
-                current_model = fallback
-                fallback_used = True
+                state["model"] = fallback
+                state["fell_back"] = True
             else:
                 raise
         except httpx.HTTPStatusError as e:
             if (
                 e.response.status_code == 429
-                and not fallback_used
+                and not state.get("fell_back")
                 and (fallback := _fallback_for_429(current_model, allow_fallback=allow_fallback))
             ):
                 log.warning(
@@ -444,10 +605,65 @@ async def chat_stream(
                 )
                 if response_meta is not None:
                     response_meta["fallback_used"] = (requested_model, fallback)
-                current_model = fallback
-                fallback_used = True
+                state["model"] = fallback
+                state["fell_back"] = True
+            elif e.response.status_code == 404 and tools and not yielded:
+                # OpenRouter answers 404 when no endpoint of the model takes tools.
+                log.warning("%s rejected the request with tools; retrying without them", current_model)
+                tools, tool_choice = None, None
+                state["tools_dropped"] = True
             else:
                 raise
+
+
+async def chat_stream(
+    messages: list[dict],
+    model: str = config.DEFAULT_MODEL,
+    web_search: bool = False,
+    response_meta: dict | None = None,
+    allow_fallback: bool = True,
+    tools: list[dict] | None = None,
+    run_tool: ToolRunner | None = None,
+) -> AsyncIterator[tuple[str, str]]:
+    """Stream (kind, text) deltas from OpenRouter chat completions SSE endpoint.
+
+    Kinds: "reasoning" and "content"; with `tools` and `run_tool` also
+    "tool" (the name of a tool about to run) and "reset" (the content
+    streamed so far preceded a tool call and is not part of the answer).
+    On 429 rate limit, retries once with the configured fallback model.
+    If response_meta is provided and fallback was used, sets
+    response_meta["fallback_used"] = (original_model, fallback_model).
+    """
+    state: dict = {"model": model}
+    messages = list(messages)
+    rounds = 0
+    while True:
+        round_tools, choice = _tool_args(tools, run_tool, rounds)
+        if state.get("tools_dropped"):
+            round_tools, choice = None, None
+        end: dict = {}
+        content: list[str] = []
+        async for kind, delta in _chat_stream_round(
+            messages, state, web_search, response_meta, allow_fallback, round_tools, choice
+        ):
+            if kind == "_end":
+                end = delta  # type: ignore[assignment]
+                continue
+            if kind == "content":
+                content.append(delta)  # type: ignore[arg-type]
+            yield (kind, delta)  # type: ignore[misc]
+        calls = end.get("tool_calls") or []
+        if not calls or not round_tools or choice == "none" or state.get("tools_dropped"):
+            return
+        if content:
+            yield ("reset", "")
+        messages.append(_tool_round_message("".join(content), calls, end.get("reasoning_details")))
+        for call in calls:
+            yield ("tool", call["function"]["name"])
+            messages.append(
+                {"role": "tool", "tool_call_id": call["id"], "content": await _run_tool(run_tool, call)}
+            )
+        rounds += 1
 
 
 async def extract_memories(

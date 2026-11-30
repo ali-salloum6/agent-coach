@@ -74,6 +74,13 @@ Those numbers are the truth: use them for totals, trends and records rather than
 adding things up yourself or relying on older messages. Food averages count only \
 what was logged, so a low day may be incomplete logging rather than under-eating. The user does not see \
 the block, so never quote it as something they wrote.
+- The block is a summary. Every logged meal, reading, set and event since the start \
+is in the logs, and you have tools to read them: daily food totals for any range \
+(with the items if needed), a food searched by name, the history of a body metric, \
+of a lift, and events. Call them whenever the answer needs more than the block \
+shows, such as earlier days, a longer stretch or a comparison, instead of saying the \
+data is not available or asking the user to send it again. Use the calculate tool \
+for any arithmetic the tools do not already give you.
 - After each of your replies, a separate memory step saves food eaten, body \
 readings, sets done, new facts and side-topic updates from the exchange. It only \
 saves numbers written in the exchange, so when the user reports food, give each \
@@ -101,6 +108,7 @@ gym_coach = AgentConfig(
     slug="gym_coach",
     system_prompt_template=SYSTEM_PROMPT,
     system_prompt_template_v2=SYSTEM_PROMPT_V2,
+    log_tools=True,
     memory_writer_context=(
         "a long-term Telegram gym coach focused on fitness, training, nutrition, "
         "injuries, recovery, and body metrics"
