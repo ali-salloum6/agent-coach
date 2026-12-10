@@ -8,7 +8,7 @@ A coach on Telegram that remembers for months, and only what was really said. Tw
 - **A memory that does not outgrow the prompt.** The first one was a list of sentences that reached 180,000 tokens. Now meals, weights and lifts are rows in logs, what holds today sits on short cards, each phase has its chapter, and the rest is searched when it comes up. [docs/memory-v2.md](docs/memory-v2.md) tells why and how.
 - **Arithmetic belongs to code.** Totals, trends, records and warning signs are computed from the logs. The coach reads them, through tools when it needs more, and never adds up numbers itself.
 - **Speech stays on the server.** Voice messages are transcribed with faster-whisper and replies are read aloud with Kokoro, both without a graphics card.
-- **248 tests**, none of which calls a model.
+- **Tests** that run without calling a model.
 
 ## Setup
 
