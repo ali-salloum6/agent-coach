@@ -243,11 +243,13 @@ class SupersedeTests(unittest.TestCase):
                 "op": "supersede",
                 "source": "user",
                 "summary": "I no longer take creatine.",
-                "evidence_quote": "I slept 5 hours",
+                "evidence_quote": "I no longer take creatine",
                 "retention": "historical",
             }
         )
-        res = memory_ops.validate(payload, user_message=USER, assistant_response=ASST)
+        res = memory_ops.validate(
+            payload, user_message=USER + " I no longer take creatine.", assistant_response=ASST
+        )
         self.assertEqual(res.accepted, [])
         self.assertTrue(any("target_ref" in r.reason for r in res.rejected))
 
@@ -257,12 +259,14 @@ class SupersedeTests(unittest.TestCase):
                 "op": "supersede",
                 "source": "user",
                 "summary": "User stopped creatine.",
-                "evidence_quote": "I slept 5 hours",
+                "evidence_quote": "I no longer take creatine",
                 "retention": "historical",
                 "target_ref": "User takes creatine daily.",
             }
         )
-        res = memory_ops.validate(payload, user_message=USER, assistant_response=ASST)
+        res = memory_ops.validate(
+            payload, user_message=USER + " I no longer take creatine.", assistant_response=ASST
+        )
         self.assertEqual(len(res.accepted), 1)
         self.assertEqual(res.accepted[0].op, "supersede")
 

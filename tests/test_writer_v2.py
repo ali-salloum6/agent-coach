@@ -336,7 +336,8 @@ class PayloadTests(WriterTestCase):
     def test_full_run_with_a_stubbed_model_and_an_audit_line(self) -> None:
         payload = json.dumps({"ops": [{"op": "log_metric", "metric": "weight", "value": 81.4, "unit": "kg",
                                        "source": "user", "evidence": "81.4 today"}]})
-        with patch.object(w.llm, "chat", AsyncMock(return_value=payload)):
+        reading = json.dumps({"changes": [{"n": 1, "why": "The user gives the weight.", "supported": True}]})
+        with patch.object(w.llm, "chat", AsyncMock(side_effect=[payload, reading])):
             import asyncio
             result = asyncio.run(w.propose_and_apply(SLUG, "81.4 today", "Noted.", writer_model="m", now=NOW))
         self.assertEqual(len(result.applied), 1)

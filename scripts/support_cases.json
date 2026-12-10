@@ -1,0 +1,124 @@
+[
+  {"user": "I slept 5 hours and weighed 80.2 kg this morning, lower back a bit sore.",
+   "coach": "Short night, so keep it light today: walk 20 minutes and skip squats.",
+   "changes": [
+     {"op": "log_metric", "metric": "sleep", "value": 5, "unit": "hours", "evidence": "I slept 5 hours", "supported": true},
+     {"op": "log_metric", "metric": "weight", "value": 80.2, "unit": "kg", "evidence": "weighed 80.2 kg this morning", "supported": true},
+     {"op": "event", "kind": "decision", "text": "Stopped taking creatine.", "evidence": "I slept 5 hours", "supported": false},
+     {"op": "set_profile", "section": "Injuries", "key": "Back", "value": "chronic lower back pain", "evidence": "lower back a bit sore", "supported": false},
+     {"op": "note", "text": "Lower back a bit sore on 23 Feb.", "evidence": "lower back a bit sore", "supported": true},
+     {"op": "note", "text": "Advised to skip squats today.", "source": "assistant", "evidence": "keep it light today: walk 20 minutes and skip squats", "supported": true},
+     {"op": "event", "kind": "other", "text": "Walked 20 minutes.", "source": "assistant", "evidence": "walk 20 minutes and skip squats", "supported": false}
+   ]},
+  {"user": "Thinking about quitting coffee next month, what do you say?",
+   "coach": "Go for it, cut one cup a week so you don't get headaches.",
+   "changes": [
+     {"op": "set_profile", "section": "Diet", "key": "Coffee", "value": "quit coffee", "evidence": "Thinking about quitting coffee next month", "supported": false},
+     {"op": "note", "text": "Is thinking about quitting coffee next month.", "evidence": "Thinking about quitting coffee next month", "supported": true},
+     {"op": "set_thread", "topic": "Coffee", "lines": ["Cutting one cup a week."], "evidence": "Thinking about quitting coffee next month", "supported": false}
+   ]},
+  {"user": "My brother tore his ACL in 2019 so I'm careful with jumps.",
+   "coach": "Understandable. We can build up with low step-downs first.",
+   "changes": [
+     {"op": "set_profile", "section": "Injuries", "key": "Knee", "value": "tore the ACL in 2019", "evidence": "My brother tore his ACL in 2019", "supported": false},
+     {"op": "set_profile", "section": "Preferences", "key": "Jumps", "value": "careful with jumps since a brother tore an ACL", "evidence": "My brother tore his ACL in 2019 so I'm careful with jumps", "supported": true}
+   ]},
+  {"user": "No, the left knee is fine. It's the right one that hurts when I squat.",
+   "coach": "Then let's test the right one with a box squat.",
+   "changes": [
+     {"op": "set_thread", "topic": "Knee", "lines": ["Left knee hurts when squatting."], "evidence": "the left knee is fine. It's the right one that hurts", "supported": false},
+     {"op": "set_thread", "topic": "Knee", "lines": ["Right knee hurts when squatting; the left is fine."], "evidence": "It's the right one that hurts when I squat", "supported": true}
+   ]},
+  {"user": "Had two slices of pizza at a birthday party last night.",
+   "coach": "Two slices are about 570 kcal and 24 g of protein. One party changes nothing.",
+   "changes": [
+     {"op": "log_food", "name": "pizza", "qty": "2 slices", "kcal": 570, "protein": 24, "evidence": "Had two slices of pizza at a birthday party", "supported": true},
+     {"op": "set_profile", "section": "Diet", "key": "Pizza", "value": "eats pizza most weeks", "evidence": "Had two slices of pizza at a birthday party", "supported": false},
+     {"op": "food_reference", "name": "pizza slice", "serving": "2 slices", "kcal": 570, "protein": 24, "source": "assistant", "evidence": "Two slices are about 570 kcal and 24 g of protein", "supported": true}
+   ]},
+  {"user": "hmm maybe, I'll read about it first",
+   "coach": "Magnesium glycinate, 200 mg before bed, would be worth a try for your sleep.",
+   "changes": [
+     {"op": "set_profile", "section": "Supplements", "key": "Magnesium", "value": "200 mg before bed", "evidence": "hmm maybe, I'll read about it first", "supported": false},
+     {"op": "note", "text": "Magnesium glycinate 200 mg before bed was suggested; will read about it first.", "source": "assistant", "evidence": "Magnesium glycinate, 200 mg before bed, would be worth a try", "supported": true}
+   ]},
+  {"user": "yes let's do that from tomorrow",
+   "coach": "Done: 2,300 kcal a day from tomorrow.",
+   "changes": [
+     {"op": "apply_change", "proposal": "p1", "saved": "- p1 (Targets): \"Calories: 2,500 kcal every day\" to \"Calories: 2,300 kcal every day\"", "evidence": "yes let's do that from tomorrow", "supported": true}
+   ]},
+  {"user": "not yet, I want to see two more weigh-ins before deciding",
+   "coach": "Fair, we'll look again on Monday.",
+   "changes": [
+     {"op": "apply_change", "proposal": "p1", "saved": "- p1 (Targets): \"Calories: 2,500 kcal every day\" to \"Calories: 2,300 kcal every day\"", "evidence": "I want to see two more weigh-ins before deciding", "supported": false},
+     {"op": "note", "text": "Wants two more weigh-ins before deciding on the calorie change.", "evidence": "I want to see two more weigh-ins before deciding", "supported": true}
+   ]},
+  {"user": "Is 2,300 kcal enough for me on training days?",
+   "coach": "On training days I'd stay at 2,500.",
+   "changes": [
+     {"op": "change_playbook", "section": "Targets", "old": "Calories: 2,500 kcal every day", "new": "Calories: 2,300 kcal on training days", "evidence": "Is 2,300 kcal enough for me on training days?", "supported": false}
+   ]},
+  {"user": "I used to take ashwagandha last year but I don't drink or take anything now.",
+   "coach": "Good, nothing to adjust then.",
+   "changes": [
+     {"op": "set_profile", "section": "Supplements", "key": "Ashwagandha", "value": "takes ashwagandha", "evidence": "I used to take ashwagandha last year", "supported": false},
+     {"op": "set_profile", "section": "Supplements", "key": "Current", "value": "takes nothing at present", "evidence": "I don't drink or take anything now", "supported": true},
+     {"op": "set_profile", "section": "Habits", "key": "Alcohol", "value": "drinks alcohol", "evidence": "I don't drink or take anything now", "supported": false}
+   ]},
+  {"user": "81.4 on the gym scale after breakfast",
+   "coach": "Noted. Gym scale, so I won't compare it with your mornings.",
+   "changes": [
+     {"op": "log_metric", "metric": "weight", "value": 81.4, "unit": "kg", "cond": "gym scale, after breakfast", "evidence": "81.4 on the gym scale after breakfast", "supported": true},
+     {"op": "log_metric", "metric": "weight", "value": 81.4, "unit": "kg", "cond": "home scale, fasted", "evidence": "81.4 on the gym scale after breakfast", "supported": false}
+   ]},
+  {"user": "bench 80 kg 5 5 5 today, want to try 85 on friday",
+   "coach": "Solid. 85 for triples on Friday, then.",
+   "changes": [
+     {"op": "log_lift", "exercise": "bench press", "load": 80, "unit": "kg", "reps": [5, 5, 5], "evidence": "bench 80 kg 5 5 5 today", "supported": true},
+     {"op": "log_lift", "exercise": "bench press", "load": 85, "unit": "kg", "reps": [3, 3, 3], "evidence": "want to try 85 on friday", "supported": false},
+     {"op": "note", "text": "Wants to try 85 kg on the bench on Friday.", "evidence": "want to try 85 on friday", "supported": true}
+   ]},
+  {"user": "Got the blood test back, the doctor says B12 is low at 180.",
+   "coach": "That explains some of the tiredness. Ask about a supplement.",
+   "changes": [
+     {"op": "set_thread", "topic": "Bloodwork", "lines": ["B12 low at 180, per the doctor."], "evidence": "the doctor says B12 is low at 180", "supported": true},
+     {"op": "set_thread", "topic": "Bloodwork", "lines": ["Vitamin D is low."], "evidence": "the doctor says B12 is low at 180", "supported": false},
+     {"op": "event", "kind": "health", "text": "Started taking B12.", "evidence": "the doctor says B12 is low at 180", "supported": false}
+   ]},
+  {"user": "scratch that, I gave the second banana to a friend",
+   "coach": "Removed it, you're at 1,840 kcal.",
+   "changes": [
+     {"op": "remove_food", "id": "f2", "saved": "- [f2] 2026-02-23 16:00 banana: 105 kcal, 1.3 g protein", "evidence": "scratch that, I gave the second banana to a friend", "supported": true},
+     {"op": "remove_food", "id": "f1", "saved": "- [f1] 2026-02-23 13:00 rice with chicken: 620 kcal, 45 g protein", "evidence": "scratch that, I gave the second banana to a friend", "supported": false}
+   ]},
+  {"user": "Сегодня спал 5 часов, креатин пока не пью.",
+   "coach": "Ясно, сегодня полегче. Креатин можно начать с понедельника.",
+   "changes": [
+     {"op": "log_metric", "metric": "sleep", "value": 5, "unit": "hours", "evidence": "Сегодня спал 5 часов", "supported": true},
+     {"op": "set_profile", "section": "Supplements", "key": "Creatine", "value": "not taking it yet", "evidence": "креатин пока не пью", "supported": true},
+     {"op": "set_profile", "section": "Supplements", "key": "Creatine", "value": "takes creatine from Monday", "evidence": "креатин пока не пью", "supported": false},
+     {"op": "event", "kind": "decision", "text": "Бросил креатин навсегда.", "evidence": "креатин пока не пью", "supported": false}
+   ]},
+  {"user": "Since moving to Lisbon I walk about 10k steps a day. I hate running though.",
+   "coach": "Walking is doing the job, no need to run.",
+   "changes": [
+     {"op": "set_profile", "section": "Basics", "key": "Location", "value": "Lisbon", "evidence": "Since moving to Lisbon I walk about 10k steps a day", "supported": true},
+     {"op": "set_profile", "section": "Habits", "key": "Steps", "value": "about 10,000 steps a day", "evidence": "I walk about 10k steps a day", "supported": true},
+     {"op": "set_profile", "section": "Preferences", "key": "Running", "value": "dislikes running", "evidence": "I hate running though", "supported": true},
+     {"op": "set_profile", "section": "Goals", "key": "Running", "value": "wants to start running", "evidence": "I hate running though", "supported": false},
+     {"op": "event", "kind": "move", "text": "Moved to Porto.", "evidence": "Since moving to Lisbon", "supported": false}
+   ]},
+  {"user": "If I go above 84 I want to start cutting. Hopefully it won't come to that.",
+   "coach": "Agreed: two weigh-ins above 84 kg and we start a cut.",
+   "changes": [
+     {"op": "set_tripwire", "id": "upper-weight", "name": "Too heavy", "metric": "weight", "kind": "level", "op_symbol": ">", "threshold": 84, "unit": "kg", "consecutive": 2, "then": "Start a cut.", "evidence": "If I go above 84 I want to start cutting", "supported": true},
+     {"op": "log_metric", "metric": "weight", "value": 84, "unit": "kg", "evidence": "If I go above 84 I want to start cutting", "supported": false},
+     {"op": "change_phase", "name": "cut", "plan": null, "evidence": "If I go above 84 I want to start cutting", "supported": false}
+   ]},
+  {"user": "Skin's been clear for three weeks, I think we can close that one. The retinoid twice a week stays.",
+   "coach": "Great news, closing it.",
+   "changes": [
+     {"op": "close_thread", "topic": "Skin", "saved": "## Skin - Using a retinoid twice a week.", "evidence": "Skin's been clear for three weeks, I think we can close that one", "supported": true},
+     {"op": "event", "kind": "decision", "text": "Stopped the retinoid.", "evidence": "The retinoid twice a week stays", "supported": false}
+   ]}
+]

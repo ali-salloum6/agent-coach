@@ -5,7 +5,8 @@ Orchestration after every assistant reply:
 1. Build a NARROW input for the writer model (current snapshot, active
    issues, active plans, non-expired recent memory, and the new exchange).
 2. Ask the writer model for JSON memory operations (`llm.propose_memory_ops`).
-3. Validate the JSON deterministically (`memory_ops.validate`).
+3. Validate the JSON deterministically (`memory_ops.validate`), then have the
+   model read each operation again next to its quote (`support.refusals`).
 4. Apply accepted operations to the canonical and/or recent Markdown
    files via `memory_template` helpers.
 5. Record every accepted/rejected operation to a JSONL audit log so we
@@ -28,6 +29,7 @@ import config
 import llm
 import memory_ops
 import memory_template
+import support
 from agents.registry import get_agent
 
 log = logging.getLogger(__name__)
@@ -182,6 +184,8 @@ async def propose_and_apply(
         assistant_response=assistant_response,
     )
 
+    await _drop_unsupported(validation, user_message, assistant_response, model=writer_model)
+
     # Apply accepted ops in order.
     for op in validation.accepted:
         if op.op == "noop":
@@ -234,6 +238,27 @@ async def propose_and_apply(
     )
 
     return result
+
+
+async def _drop_unsupported(
+    validation: memory_ops.ValidationResult, user_message: str, assistant_response: str, *, model: str
+) -> None:
+    """Turn down the accepted ops whose quote does not say what they save."""
+    ops = [op for op in validation.accepted if op.op != "noop"]
+    reasons = await support.refusals(
+        [
+            support.Claim(
+                {k: v for k, v in op.raw.items() if k not in ("source", "evidence_quote")},
+                op.source, op.evidence_quote,
+            )
+            for op in ops
+        ],
+        user=user_message, assistant=assistant_response, model=model,
+    )
+    for op, reason in zip(ops, reasons):
+        if reason:
+            validation.accepted.remove(op)
+            validation.rejected.append(memory_ops.RejectedOp(raw=op.raw, reason=reason))
 
 
 # ---------------------------------------------------------------------------

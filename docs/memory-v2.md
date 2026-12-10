@@ -86,6 +86,13 @@ Checks:
 
 - The evidence must be an exact quote from the text it claims, at least 12
   characters or the whole message (Markdown symbols are ignored).
+- The quote must say what the operation saves. Code cannot tell that a real
+  quote is about something else, so a second model call (`support.py`) reads
+  every operation next to its quote and the exchange; only what it confirms is
+  saved, and nothing is saved when the call fails. `scripts/eval_support.py`
+  measures it on made-up exchanges: GPT-6.1 Sol saved 25 of 25 changes the
+  quote supports and refused 25 of 25 it does not; the fallback, Kimi K3.1
+  Pro, 24 of 25 and 25 of 25 (10 December 2026).
 - Every number saved must be written in the exchange: readings and sets in
   the user's message, or in the coach's reply when the user sent a photo.
   Numbers in a profile fact, a playbook line or a pivot rule must come from

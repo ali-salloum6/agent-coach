@@ -5,6 +5,8 @@ JSON. Code checks each one before applying it:
 
 - its evidence must be an exact quote from the text it claims (the user's
   message or the coach's reply);
+- the quote must say what the operation saves: a second model call reads them
+  side by side (`support.py`);
 - every number it saves must be written in the exchange, so nothing is
   computed or invented by the model;
 - facts about the user, playbook changes and pivot rules need the user's own
@@ -40,6 +42,7 @@ import memory_v2
 import numcheck
 import phases
 import recall
+import support
 from agents.registry import get_agent
 
 log = logging.getLogger(__name__)
@@ -791,23 +794,73 @@ def _audit(slug: str, payload: dict) -> None:
         f.write(json.dumps(payload, ensure_ascii=False) + "\n")
 
 
-def apply_payload(slug: str, payload_text: str, exchange: Exchange, *, now: datetime) -> Result:
-    """Parse the writer's JSON and apply each operation that passes its checks."""
+def parse_ops(payload_text: str) -> list:
+    """The operations in the writer's JSON. Raises `MemoryOpsError` when there is no list of them."""
+    ops = memory_ops.parse_llm_payload(payload_text).get("ops")
+    if not isinstance(ops, list):
+        raise memory_ops.MemoryOpsError("payload has no list 'ops'")
+    return ops
+
+
+def _already_saved(slug: str, op: dict, today: str) -> str:
+    """What is already saved that an operation edits or builds on."""
+    name = op.get("op")
+    if name in ("correct_food", "remove_food"):
+        return next((line for line in _food_lines(slug, today).splitlines() if f"[{op.get('id')}]" in line), "")
+    if name == "log_lift":
+        return _lift_lines(slug, today)
+    if name == "set_profile":
+        return profile_line(cards.read_card(slug, cards.PROFILE), str(op.get("section")), str(op.get("key")))
+    if name in ("set_thread", "close_thread"):
+        lines = cards.read_card(slug, cards.THREADS).splitlines()
+        bounds = _section_bounds(lines, str(op.get("topic")))
+        return " ".join(lines[bounds[0]:bounds[1]]) if bounds else ""
+    if name in ("apply_change", "set_tripwire", "change_phase"):
+        return memory_v2.pending_lines(memory_v2.read_pending(slug))
+    if name == "remove_tripwire":
+        return next((json.dumps(w, ensure_ascii=False) for w in cards.read_tripwires(slug) if w["id"] == op.get("id")), "")
+    return ""
+
+
+async def unsupported(slug: str, ops: list, exchange: Exchange, *, model: str, now: datetime) -> dict[int, str]:
+    """The operations whose quote does not say what they save: the reason, by position."""
+    quoted: dict[int, support.Claim] = {}
+    for i, op in enumerate(ops[:MAX_OPS]):
+        if not isinstance(op, dict) or op.get("op") not in KNOWN_OPS:
+            continue
+        try:
+            source = _check_evidence(op, exchange)
+        except Rejected:
+            continue
+        change = {k: v for k, v in op.items() if k not in ("source", "evidence")}
+        quoted[i] = support.Claim(change, source, op["evidence"], _already_saved(slug, op, ledger.today_iso(now)))
+    reasons = await support.refusals(
+        list(quoted.values()), user=exchange.user, assistant=exchange.assistant,
+        model=model, has_attachment=exchange.has_attachment,
+    )
+    return {i: reason for i, reason in zip(quoted, reasons) if reason}
+
+
+def apply_payload(
+    slug: str, payload_text: str, exchange: Exchange, *, now: datetime, refused: dict[int, str] | None = None
+) -> Result:
+    """Parse the writer's JSON and apply each operation that passes its checks.
+
+    `refused` holds the ones the second reading turned down, by position.
+    """
     result = Result()
     try:
-        data = memory_ops.parse_llm_payload(payload_text)
+        ops = parse_ops(payload_text)
     except memory_ops.MemoryOpsError as e:
         result.error = str(e)
         return result
-    ops = data.get("ops")
-    if not isinstance(ops, list):
-        result.error = "payload has no list 'ops'"
-        return result
-    for op in ops[:MAX_OPS]:
+    for i, op in enumerate(ops[:MAX_OPS]):
         if not isinstance(op, dict):
             result.rejected.append({"op": op, "reason": "op must be an object"})
             continue
         try:
+            if refused and i in refused:
+                raise Rejected(refused[i])
             done = apply_op(slug, op, exchange, now=now)
             result.applied.append({"op": op.get("op"), "result": done})
         except Rejected as e:
@@ -846,7 +899,11 @@ async def propose_and_apply(
         result = Result(error=f"model call failed: {e}")
         _audit(slug, {"time": now.isoformat(), "error": result.error, "user": user_message[:1200]})
         return result
-    result = apply_payload(slug, raw, exchange, now=now)
+    try:
+        refused = await unsupported(slug, parse_ops(raw), exchange, model=writer_model, now=now)
+    except memory_ops.MemoryOpsError:
+        refused = {}  # apply_payload reports it
+    result = apply_payload(slug, raw, exchange, now=now, refused=refused)
     _audit(slug, {
         "time": now.isoformat(),
         "user": user_message[:1200],

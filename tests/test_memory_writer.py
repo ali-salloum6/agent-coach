@@ -28,8 +28,12 @@ class MemoryWriterTestBase(unittest.IsolatedAsyncioTestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self._data_dir_patch = patch.object(config, "DATA_DIR", Path(self._tmp.name))
         self._data_dir_patch.start()
+        # These tests are about what happens to operations that pass the second reading.
+        self._support_patch = patch("support.refusals", _nothing_refused)
+        self._support_patch.start()
 
     def tearDown(self) -> None:
+        self._support_patch.stop()
         self._data_dir_patch.stop()
         self._tmp.cleanup()
 
@@ -41,6 +45,10 @@ class MemoryWriterTestBase(unittest.IsolatedAsyncioTestCase):
 
     def _audit(self, slug: str = "gym_coach") -> Path:
         return Path(self._tmp.name) / f"{slug}.memory_ops.jsonl"
+
+
+async def _nothing_refused(claims, **kwargs):
+    return [None] * len(claims)
 
 
 def _llm_returns(payload: dict):
