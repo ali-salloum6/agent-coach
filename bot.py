@@ -316,10 +316,10 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text(
         f"Hey! I'm your <b>{name}</b>.\n\n"
         "Commands:\n"
-        "/new [model|cheap|mid|max] — start a fresh conversation (mid = gemini-3-flash; max = search on)\n"
+        "/new [model|cheap|mid|max] — start a fresh conversation (cheap and mid = GPT-6 Luna; max = search on)\n"
         "/search on|off — toggle web search\n"
         "/model &lt;slug&gt; — switch LLM model\n"
-        "/cheap — use 3.1 flash lite (cheaper)\n"
+        "/cheap — use GPT-6 Luna (cheaper)\n"
         "/openrouter_balance — check OpenRouter remaining credits\n"
         "/read — read the last reply aloud (/read on|off for auto-read)\n"
         + ("/review — run the weekly check-in now\n" if memory_v2.enabled() else "")
@@ -743,6 +743,10 @@ async def _conversation_reply(
     response_meta: dict = {}
     reply: str | None = None
 
+    def failed_model() -> str:
+        # Attachment turns and fallbacks use another model than the session's.
+        return (response_meta.get("fallback_used") or (None, chat_model))[1]
+
     if stream:
         if can_stream_draft:
             can_stream_draft = await _send_draft(ctx, chat_id, draft_id, THINKING_DRAFT)
@@ -824,7 +828,7 @@ async def _conversation_reply(
                             raise
                 except httpx.HTTPStatusError as e:
                     msg = _format_openrouter_http_error_for_telegram(
-                        e, model=session.get("model")
+                        e, model=failed_model()
                     )
                     await update.message.reply_text(msg, parse_mode="HTML")
                     session["history"].pop()
@@ -833,7 +837,7 @@ async def _conversation_reply(
                     log.exception("LLM call failed")
                     if isinstance(exc, httpx.HTTPStatusError):
                         msg = _format_openrouter_http_error_for_telegram(
-                            exc, model=session.get("model")
+                            exc, model=failed_model()
                         )
                         await update.message.reply_text(msg, parse_mode="HTML")
                     elif isinstance(fallback_exc, httpx.ReadError):
@@ -843,7 +847,7 @@ async def _conversation_reply(
                     elif isinstance(fallback_exc, RuntimeError):
                         msg = _format_openrouter_runtime_error_for_telegram(
                             fallback_exc,
-                            model=session.get("model"),
+                            model=failed_model(),
                             after_stream_failure=True,
                         )
                         await update.message.reply_text(msg, parse_mode="HTML")
@@ -873,7 +877,7 @@ async def _conversation_reply(
                 **tool_kwargs,
             )
         except httpx.HTTPStatusError as e:
-            msg = _format_openrouter_http_error_for_telegram(e, model=session.get("model"))
+            msg = _format_openrouter_http_error_for_telegram(e, model=failed_model())
             await update.message.reply_text(msg, parse_mode="HTML")
             session["history"].pop()
             return
@@ -901,7 +905,7 @@ async def _conversation_reply(
                 return
             except httpx.HTTPStatusError as e:
                 msg = _format_openrouter_http_error_for_telegram(
-                    e, model=session.get("model")
+                    e, model=failed_model()
                 )
                 await update.message.reply_text(msg, parse_mode="HTML")
                 session["history"].pop()
@@ -911,7 +915,7 @@ async def _conversation_reply(
                 if isinstance(e, RuntimeError):
                     msg = _format_openrouter_runtime_error_for_telegram(
                         e,
-                        model=session.get("model"),
+                        model=failed_model(),
                     )
                     await update.message.reply_text(msg, parse_mode="HTML")
                 else:
@@ -924,7 +928,7 @@ async def _conversation_reply(
             log.exception("LLM call failed (provider error)")
             msg = _format_openrouter_runtime_error_for_telegram(
                 e,
-                model=session.get("model"),
+                model=failed_model(),
             )
             await update.message.reply_text(msg, parse_mode="HTML")
             session["history"].pop()
@@ -1485,7 +1489,7 @@ BOT_COMMANDS = [
     BotCommand("new", "Start fresh (cheap=cheap model, max=search on)"),
     BotCommand("search", "Toggle web search (on|off)"),
     BotCommand("model", "Switch LLM model"),
-    BotCommand("cheap", "Use 3.1 flash lite (cheaper)"),
+    BotCommand("cheap", "Use GPT-6 Luna (cheaper)"),
     BotCommand("read", "Read the last reply aloud"),
     BotCommand("openrouter_balance", "Check OpenRouter remaining credits"),
 ]

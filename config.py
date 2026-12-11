@@ -33,17 +33,21 @@ MAX_OUTPUT_TOKENS = int(os.environ.get("MAX_OUTPUT_TOKENS", "32000"))
 # OpenRouter providers to never route to (Modal served garbage output on 2026-09-29).
 OPENROUTER_IGNORE_PROVIDERS = ["modal"]
 
-DEFAULT_MODEL = "openai/gpt-6.2-sol"
+# The OpenRouter account allows only zero-data-retention endpoints, without
+# "Safety Retention", so every model set here needs one (check `safety_retention`
+# at openrouter.ai/api/v1/endpoints/zdr). GPT-6.2 Sol has had none since
+# 2026-12-10; GPT-6.1 Sol and GPT-6 Luna pass through Azure.
+DEFAULT_MODEL = "openai/gpt-6.1-sol"
 # Reasoning effort sent for OpenAI GPT-6 models (low|medium|high|xhigh|max).
 OPENAI_REASONING_EFFORT = (
     os.environ.get("OPENAI_REASONING_EFFORT", "medium").strip().lower() or "medium"
 )
 # Optional OpenAI answer length (low|medium|high); unset keeps the provider default (medium).
 OPENAI_VERBOSITY = os.environ.get("OPENAI_VERBOSITY", "").strip().lower() or None
-# GPT-6.2 Sol accepts text, image and PDF input, so attachment turns stay on the chat model.
+# GPT-6.1 Sol accepts text, image and PDF input, so attachment turns stay on the chat model.
 VISION_MODEL = DEFAULT_MODEL
-EXTRACTION_MODEL = "google/gemini-3.1-flash-lite-preview"
-CHEAP_MODEL = "google/gemini-3.1-flash-lite-preview"
+EXTRACTION_MODEL = "openai/gpt-6-luna"
+CHEAP_MODEL = "openai/gpt-6-luna"
 # "structured" routes through memory_writer.propose_and_apply (the new path).
 # "legacy" keeps the old free-form extractor for emergency rollback.
 MEMORY_WRITER_MODE = (

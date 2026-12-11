@@ -126,6 +126,29 @@ class PhotoConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(_images(requests[1]), [_url(b"menu-photo")])
 
 
+class FailedPhotoTests(unittest.IsolatedAsyncioTestCase):
+    async def test_error_names_the_model_that_failed(self) -> None:
+        """Photos go to the vision model, so its failure must not blame the picked one."""
+        def refuse(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(404, json={"error": {"message": "ZDR violation"}})
+
+        message = SimpleNamespace(reply_text=AsyncMock(), chat=SimpleNamespace(send_action=AsyncMock()))
+        update = SimpleNamespace(message=message, effective_chat=SimpleNamespace(id=1, type="private"))
+        ctx = SimpleNamespace(bot=SimpleNamespace(do_api_request=AsyncMock()))
+        history = [{"role": "system", "content": "sys"}]
+        transport = httpx.MockTransport(refuse)
+        with patch.dict(bot.session, {"model": "deepseek/picked", "history": history, "tts": False}), \
+                patch.object(llm, "_httpx_client", lambda timeout: httpx.AsyncClient(transport=transport)), \
+                patch.object(bot.memory_v2, "enabled", return_value=False):
+            await bot._conversation_reply(
+                update, ctx, user_content="photo", memory_user_text="photo", stream=True,
+                web_search=False, allow_fallback=False, model=config.VISION_MODEL,
+            )
+        text = message.reply_text.await_args.args[0]
+        self.assertIn(config.VISION_MODEL, text)
+        self.assertNotIn("deepseek/picked", text)
+
+
 class TextOnlyModelTests(unittest.IsolatedAsyncioTestCase):
     def _client(self, response: httpx.Response):
         transport = httpx.MockTransport(lambda request: response)
