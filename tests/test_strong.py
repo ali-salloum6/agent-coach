@@ -219,6 +219,12 @@ class SyncTests(StrongTestCase):
         self.assertEqual([e["exercise"] for e in found[0]["exercises"]], ["Squat (Barbell)"])
         self.assertNotIn("minutes", found[0])
 
+    def test_machine_weight_is_read(self):
+        g = group("bench", [[cell("OTHER_WEIGHT", 45), cell("REPS", 12)]])
+        self.connect([{"_embedded": {"log": [workout("w1", "2026-03-02T01:00:00Z", "", [g])]}}])
+        found = strong.workouts(strong.sync(SLUG), SLUG)
+        self.assertEqual(found[0]["exercises"][0]["sets"], [{"kg": 45, "reps": 12}])
+
     def test_custom_exercise_name_comes_from_the_snapshot(self):
         self.connect([{"_embedded": {
             "measurement": [{"id": "mine", "name": {"custom": "Landmine Press"}}],

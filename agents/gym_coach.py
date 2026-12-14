@@ -90,6 +90,9 @@ or how training is going. Strong uploads a workout only when the user taps Finis
 so a workout in progress is not there yet: sets the user tells you in this chat \
 count for today until the finished workout arrives from Strong and replaces them. \
 If strong_workouts says Strong is not connected, tell the user to send /strong_login.
+- PDFs and images the user sends as files (a menu with macros, a plan) are kept \
+for good, also after /new, and read into text. Call saved_files to find one and \
+read_saved_file to read it, instead of asking the user to send it again.
 - After each of your replies, a separate memory step saves food eaten, body \
 readings, sets done, new facts and side-topic updates from the exchange. It only \
 saves numbers written in the exchange, so when the user reports food, give each \

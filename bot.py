@@ -34,6 +34,7 @@ import phases
 import review
 import session_store
 import strong
+import library
 import stt
 import tts
 import writer_v2
@@ -695,6 +696,8 @@ TOOL_DRAFT_LABELS = {
     "events": "Checking events",
     "calculate": "Calculating",
     "strong_workouts": "Checking Strong workouts",
+    "saved_files": "Checking saved files",
+    "read_saved_file": "Reading a saved file",
 }
 
 
@@ -702,13 +705,15 @@ def _tool_kwargs() -> dict:
     """Log tools for the reply, for agents that have them under memory v2."""
     if not (memory_v2.enabled() and AGENT.log_tools):
         return {}
-    tools = list(coach_tools.SCHEMAS)
+    tools = list(coach_tools.SCHEMAS) + list(library.SCHEMAS)
     if AGENT.strong_tool:
         tools.append(strong.SCHEMA)
 
     def run_tool(name: str, arguments):
         if name == "strong_workouts" and AGENT.strong_tool:
             return strong.run_tool(AGENT.slug, arguments, ledger.today_iso())
+        if name in library.TOOL_NAMES:
+            return library.run(AGENT.slug, name, arguments)
         return coach_tools.run(AGENT.slug, name, arguments)
 
     return {"tools": tools, "run_tool": run_tool}
@@ -1140,6 +1145,7 @@ async def _handle_media_bundle(
         content_parts.append(
             attachments.save(AGENT.slug, raw, label=label, mime_type=mime, file_name=file_name)
         )
+    _keep_in_library(items, downloads)
 
     await _conversation_reply(
         update,
@@ -1151,6 +1157,34 @@ async def _handle_media_bundle(
         allow_fallback=False,
         model=config.VISION_MODEL,
     )
+
+
+_library_tasks: set[asyncio.Task] = set()
+
+
+def _library_enabled() -> bool:
+    return memory_v2.enabled() and AGENT.log_tools
+
+
+def _keep_in_library(items: list[dict], downloads: list[tuple[str, bytes, str, str | None]]) -> None:
+    """Keep PDFs and images sent as files for good, and read each new one into text
+    in the background. Compressed photos (usually meals) are not kept."""
+    if not _library_enabled():
+        return
+    for it, (_label, raw, mime, file_name) in zip(items, downloads):
+        if it.get("kind") not in ("pdf", "document"):
+            continue
+        try:
+            row, new = library.add(AGENT.slug, raw, mime_type=mime,
+                                   file_name=file_name or it.get("file_name"), caption=it.get("caption"))
+        except OSError:
+            log.exception("Saving a sent file to the library failed")
+            continue
+        if new or not library.has_text(AGENT.slug, row):
+            log.info("Saved %s to the library as %s", row["name"], row["id"])
+            task = asyncio.get_running_loop().create_task(library.transcribe(AGENT.slug, row, library.read_with_model))
+            _library_tasks.add(task)
+            task.add_done_callback(_library_tasks.discard)
 
 
 def _media_item_from_message(message) -> dict | None:
@@ -1178,6 +1212,7 @@ def _media_item_from_message(message) -> dict | None:
             "file_id": message.document.file_id,
             "caption": message.caption,
             "mime_type": message.document.mime_type,
+            "file_name": message.document.file_name,
         }
     return None
 

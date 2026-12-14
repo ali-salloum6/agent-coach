@@ -84,6 +84,7 @@ def expand(slug: str, messages: list[dict], *, max_files: int, max_bytes: int) -
                 path = directory / Path(part["file"]).name
                 if files >= max_files or used + path.stat().st_size > max_bytes:
                     parts.append(_note(f"{label} from this message is no longer attached; "
+                                       "if it was sent as a file it may be in the saved files; otherwise "
                                        "ask the user to send it again if you need it."))
                     continue
                 raw = path.read_bytes()
