@@ -68,6 +68,7 @@ class FakeStrong:
     def __init__(self, pages: list[dict], *, mfa: bool = False):
         self.pages = pages
         self.mfa = mfa
+        self.mfa_page: str | None = None
         self.calls: list[tuple[str, str, dict | None]] = []
         self.exp = time.time() + 3600
 
@@ -85,8 +86,18 @@ class FakeStrong:
             return strong.Response(200, tokens)
         if url.startswith("https://auth.strongapp.com/auth/mfa/ch-1"):
             if method == "GET":
-                return strong.Response(200, '<input name="__RequestVerificationToken" type="hidden" value="af&#x2B;1" />')
+                if self.mfa_page is not None:
+                    return strong.Response(200, self.mfa_page)
+                # The form as captured from Strong (strong-mcp's MFA tests).
+                return strong.Response(200, (
+                    '<form id="verifyForm" method="post">'
+                    '<input id="codeInput" name="Code" />'
+                    '<input id="ChallengeId" name="ChallengeId" type="hidden" value="ch-1" />'
+                    '<input id="RedirectUrl" name="RedirectUrl" type="hidden" value="x" />'
+                    '<input name="__RequestVerificationToken" type="hidden" value="af&#x2B;1" /></form>'))
             assert form["__RequestVerificationToken"] == "af+1"
+            assert form["ChallengeId"] == "ch-1"
+            assert form["RedirectUrl"] == strong.MFA_CALLBACK
             if form["Code"] != "123456":
                 return strong.Response(200, "<p>Invalid code</p>")
             return strong.Response(200, '<script>window.location = "https://agent-coach.local/strong-mfa?challenge=ch-1&amp;token=t-9"</script>')
@@ -156,6 +167,15 @@ class LoginTests(StrongTestCase):
         self.assertTrue(strong.connected(SLUG))
         device_ids = {c[2]["deviceId"] for c in fake.calls if c[1].endswith("/auth/login")}
         self.assertEqual(device_ids, {strong._device_id(SLUG)})
+
+    def test_mfa_page_without_a_form_is_saved_for_debugging(self):
+        fake = self.use(FakeStrong([], mfa=True))
+        fake.mfa_page = "<html><title>Verify</title><div id=app></div><script></script></html>"
+        mfa = strong.login(SLUG, "a@b.c", "pw")
+        with self.assertLogs("strong", "WARNING") as logs, self.assertRaises(strong.StrongError):
+            strong.submit_mfa_code(SLUG, mfa, "123456")
+        self.assertIn("no <form>", "\n".join(logs.output))
+        self.assertTrue((strong.strong_dir(SLUG) / "mfa_page.html").exists())
 
     def test_expired_token_is_refreshed_and_rotated(self):
         fake = self.connect([{"_embedded": {}}])

@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import html
+from html.parser import HTMLParser
 import http.cookiejar
 import json
 import logging
@@ -241,11 +242,7 @@ def _strong_said(body: dict) -> str:
     return ""
 
 
-_ANTIFORGERY_RE = re.compile(
-    r'<input[^>]*name="__RequestVerificationToken"[^>]*\svalue="([^"]+)"'
-    r'|<input[^>]*\svalue="([^"]+)"[^>]*name="__RequestVerificationToken"'
-)
-_REDIRECT_RE = re.compile(r'(?:window\.location\s*=\s*|data-redirect=)"([^"]+)"')
+_REDIRECT_RE = re.compile(r'(?:window\.location(?:\.href)?\s*=\s*|data-redirect=)["\']([^"\']+)["\']')
 
 
 _FORM_HEADERS = {
@@ -254,6 +251,78 @@ _FORM_HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9",
 }
+
+
+class _Forms(HTMLParser):
+    """Every <form> on a page with its inputs, as a browser would submit them."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.forms: list[dict] = []
+        self.title = ""
+        self._in_title = False
+        self._current: dict | None = None
+        self._loose: dict | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        a = {k.lower(): (v or "") for k, v in attrs}
+        if tag == "form":
+            self._current = {"action": a.get("action", ""), "method": a.get("method", "get").lower(),
+                             "id": a.get("id", ""), "inputs": []}
+            self.forms.append(self._current)
+        elif tag in ("input", "button") and a.get("name"):
+            if self._current is None:  # inputs outside any <form>: post them to the page itself
+                if self._loose is None:
+                    self._loose = {"action": "", "method": "post", "id": "", "inputs": []}
+                    self.forms.append(self._loose)
+                target = self._loose
+            else:
+                target = self._current
+            target["inputs"].append(
+                {"name": a["name"], "type": a.get("type", "text").lower(), "value": a.get("value", ""),
+                 "tag": tag})
+        elif tag == "title":
+            self._in_title = True
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "form":
+            self._current = None
+        elif tag == "title":
+            self._in_title = False
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title:
+            self.title += data.strip()
+
+
+def _code_fields(form: dict) -> list[str]:
+    return [i["name"] for i in form["inputs"]
+            if i["type"] not in ("hidden", "submit", "button", "checkbox", "radio")
+            and re.search(r"code|otp|digit|token", i["name"], re.I)]
+
+
+def _page_outline(page: Response, forms: _Forms) -> str:
+    """The shape of a page for the log: no field values, no query string."""
+    url = urllib.parse.urlsplit(page.url or "")
+    parts = [f"HTTP {page.status}", f"{url.netloc}{url.path}", f"title={forms.title[:80]!r}",
+             f"{len(page.text)} bytes"]
+    for f in forms.forms:
+        fields = ",".join(f"{i['name']}:{i['type']}" for i in f["inputs"])
+        parts.append(f"form(id={f['id']!r} method={f['method']} action={urllib.parse.urlsplit(f['action']).path!r}"
+                     f" fields=[{fields}])")
+    if not forms.forms:
+        parts.append("no <form>; scripts=%d" % len(re.findall(r"<script", page.text, re.I)))
+    return " ".join(parts)
+
+
+def _save_debug_page(slug: str, name: str, text: str) -> None:
+    try:
+        path = strong_dir(slug) / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        os.chmod(path, 0o600)
+    except OSError:
+        log.warning("Could not save %s", name, exc_info=True)
 
 
 def submit_mfa_code(slug: str, mfa: MfaChallenge, code: str) -> None:
@@ -269,24 +338,48 @@ def submit_mfa_code(slug: str, mfa: MfaChallenge, code: str) -> None:
     # because its redirect goes to the made-up callback address.
     page = _request("GET", form_url, headers=_FORM_HEADERS,
                     opener=urllib.request.build_opener(cookies))
-    token_match = _ANTIFORGERY_RE.search(page.text)
-    if page.status != 200 or not token_match:
-        log.warning("Strong MFA form: HTTP %s, host=%s, antiforgery token found=%s, %d bytes",
-                    page.status, urllib.parse.urlsplit(page.url or form_url).netloc,
-                    bool(token_match), len(page.text))
+    page.url = page.url or form_url
+    parsed = _Forms()
+    parsed.feed(page.text)
+    outline = _page_outline(page, parsed)
+    log.info("Strong MFA page: %s", outline)
+    form = next((f for f in parsed.forms if _code_fields(f)), None) \
+        or next((f for f in parsed.forms if f["method"] == "post"), None) \
+        or next((f for f in parsed.forms if f["inputs"]), None)
+    if page.status != 200 or form is None:
+        _save_debug_page(slug, "mfa_page.html", page.text)
+        log.warning("Strong MFA page had no code form: %s", outline)
         raise StrongError(f"Strong's code page did not load (HTTP {page.status}). Send /strong_login again.")
-    r = _request(
-        "POST", page.url or form_url,
-        form={"Code": code, "ChallengeId": mfa.challenge, "RedirectUrl": MFA_CALLBACK,
-              "__RequestVerificationToken": _html_unescape(token_match.group(1) or token_match.group(2))},
-        headers=_FORM_HEADERS, opener=urllib.request.build_opener(_NoRedirect(), cookies),
-    )
+    fields: dict[str, str] = {}
+    for i in form["inputs"]:
+        if i["type"] in ("checkbox", "radio") or i["tag"] == "button":
+            continue
+        fields[i["name"]] = i["value"]
+    names = _code_fields(form)
+    if len(names) == len(code) and len(names) > 1:
+        fields.update(dict(zip(names, code)))
+    elif names:
+        fields[names[0]] = code
+    else:
+        fields["Code"] = code
+    for key in list(fields):
+        if key.lower() == "redirecturl":
+            fields[key] = MFA_CALLBACK
+        elif key.lower() == "challengeid" and not fields[key]:
+            fields[key] = mfa.challenge
+    post_url = urllib.parse.urljoin(page.url, form["action"]) if form["action"] else page.url
+    r = _request("POST", post_url, form=fields, headers=_FORM_HEADERS,
+                 opener=urllib.request.build_opener(_NoRedirect(), cookies))
     target = r.location if r.location and "token=" in r.location else None
     if not target:
         found = _REDIRECT_RE.search(r.text)
         target = _html_unescape(found.group(1)) if found else None
     if not target:
-        log.warning("Strong MFA code refused: HTTP %s, redirect=%s", r.status, bool(r.location))
+        after = _Forms()
+        after.feed(r.text)
+        log.warning("Strong MFA code refused: redirect=%s, %s", bool(r.location),
+                    _page_outline(Response(r.status, r.text, r.location, post_url), after))
+        _save_debug_page(slug, "mfa_answer.html", r.text)
         if re.search(r"too many attempts", r.text, re.I):
             raise StrongError("Strong says too many attempts. Send /strong_login again for a new code.")
         raise StrongError("Strong did not accept that code. Check it and send it again.")
