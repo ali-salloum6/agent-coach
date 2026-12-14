@@ -21,6 +21,7 @@ os.environ.setdefault("OPENROUTER_API_KEY", "test-key")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import config  # noqa: E402
+import ledger  # noqa: E402
 import strong  # noqa: E402
 
 SLUG = "test_agent"
@@ -245,6 +246,57 @@ class SyncTests(StrongTestCase):
             result = strong.query(SLUG, {}, TODAY)
         self.assertIn("last sync", result["warning"])
         self.assertEqual(result["workouts_in_range"], 1)
+
+
+class LiftLogTests(StrongTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        p = patch.object(ledger, "today_iso", return_value=TODAY)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def chat_lift(self, date: str, exercise: str, load: float, reps: list[int]) -> None:
+        ledger.add_lift(SLUG, date=date, exercise=exercise, load=load, unit="kg", reps=reps, src="chat:x")
+
+    def test_sync_replaces_chat_lifts_with_strong_and_keeps_a_backup(self):
+        self.chat_lift("2026-03-01", "bench press", 70, [8, 8])
+        self.chat_lift("2026-03-09", "bench press", 80, [4])
+        self.chat_lift(TODAY, "squat", 100, [5, 5])  # today's workout, not uploaded yet
+        self.connect([{"_embedded": {"log": [
+            workout("w1", "2026-03-02T01:00:00Z", "2026-03-02T02:00:00Z", [BENCH]),
+            workout("w2", "2026-03-09T01:00:00Z", "2026-03-09T02:00:00Z", [BENCH, SQUAT]),
+        ]}}])
+        strong.sync(SLUG)
+        rows = ledger.read_log(SLUG, ledger.LIFTS)
+        got = sorted((r["date"], r["exercise"], r["load"], r["reps"], r["src"].split(":")[0]) for r in rows)
+        self.assertEqual(got, [
+            ("2026-03-02", "bench press", 80, [5], "strong"),
+            ("2026-03-02", "bench press", 85, [3], "strong"),
+            ("2026-03-09", "bench press", 80, [5], "strong"),
+            ("2026-03-09", "bench press", 85, [3], "strong"),
+            ("2026-03-09", "squat", 100, [5], "strong"),
+            (TODAY, "squat", 100, [5, 5], "chat"),
+        ])
+        self.assertEqual(len({r["id"] for r in rows}), len(rows))
+        backup = strong.strong_dir(SLUG) / strong.LIFT_BACKUP
+        self.assertEqual(len(backup.read_text().splitlines()), 3)
+        self.assertEqual(ledger.best_set(rows, "bench press")["load"], 85)
+
+    def test_finished_workout_replaces_todays_chat_sets(self):
+        self.chat_lift(TODAY, "squat", 100, [5, 5])
+        self.connect([{"_embedded": {"log": [
+            workout("w1", "2026-03-10T01:00:00Z", "2026-03-10T02:00:00Z", [SQUAT]),
+        ]}}])
+        strong.sync(SLUG)
+        rows = ledger.read_log(SLUG, ledger.LIFTS)
+        self.assertEqual([(r["date"], r["reps"], r["src"]) for r in rows], [(TODAY, [5], "strong")])
+
+    def test_empty_strong_leaves_the_log_alone(self):
+        self.chat_lift("2026-03-01", "bench press", 70, [8])
+        self.connect([{"_embedded": {}}])
+        strong.sync(SLUG)
+        self.assertEqual(len(ledger.read_log(SLUG, ledger.LIFTS)), 1)
+        self.assertFalse((strong.strong_dir(SLUG) / strong.LIFT_BACKUP).exists())
 
 
 class ToolTests(StrongTestCase):

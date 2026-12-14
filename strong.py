@@ -12,7 +12,11 @@ rotating tokens in data/<agent>/strong/token.json keep the session alive.
 
 Workouts are cached in data/<agent>/strong/snapshot.json and re-synced when
 older than SYNC_MAX_AGE, so the coach's tool reads fresh data before it
-answers. Uses only the standard library, so it adds no dependencies.
+answers. The bot also syncs in the background, and every sync rewrites the
+coach's lift log (ledger LIFTS) from Strong, so Strong is the one record of
+training. Sets told in chat stay only for days newer than Strong's latest
+workout: Strong uploads a workout when it is finished, not while it runs.
+Uses only the standard library, so it adds no dependencies.
 """
 
 from __future__ import annotations
@@ -26,6 +30,8 @@ import json
 import logging
 import os
 import re
+import shutil
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -38,6 +44,7 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 import config
+import ledger
 
 log = logging.getLogger(__name__)
 
@@ -491,8 +498,24 @@ def _walk(snapshot: dict, token: str, user_id: str, cursor: str | None) -> dict:
     return snapshot
 
 
+# Strong's refresh tokens work once, so two syncs at the same time (the
+# background job and the coach's tool) must not refresh in parallel.
+_SYNC_LOCK = threading.Lock()
+
+
 def sync(slug: str) -> dict:
-    """Pull changes since the last sync (or everything) and save the snapshot."""
+    """Pull changes since the last sync (or everything), save the snapshot and
+    rewrite the coach's lift log from it."""
+    with _SYNC_LOCK:
+        snapshot = _sync(slug)
+    try:
+        mirror_lifts(slug, snapshot)
+    except Exception:
+        log.exception("Copying Strong workouts into the lift log failed")
+    return snapshot
+
+
+def _sync(slug: str) -> dict:
     token, user_id = _access_token(slug)
     snapshot = _read_json(_snapshot_path(slug)) or _empty_snapshot()
     try:
@@ -638,6 +661,67 @@ def workouts(snapshot: dict, slug: str) -> list[dict]:
             w["minutes"] = round((end - start).total_seconds() / 60)
         result.append(w)
     result.sort(key=lambda w: (w["date"], w["start"]))
+    return result
+
+
+# ---------------------------------------------------------------------------
+# The coach's lift log, rewritten from Strong.
+
+LIFT_SRC = "strong"
+LIFT_BACKUP = "lifts-before-strong.jsonl"
+
+
+def _lift_name(name: str) -> str:
+    """Strong's name, lower-case, with "(Barbell)" dropped because the coach
+    calls the barbell version by the plain name (bench press, squat)."""
+    name = " ".join(name.lower().split())
+    return name[: -len(" (barbell)")] if name.endswith(" (barbell)") else name
+
+
+def lift_rows(found: list[dict]) -> list[dict]:
+    """Workouts as lift-log rows: one per day, exercise and load, reps in order."""
+    grouped: dict[tuple[str, str, float | None], list[int]] = {}
+    for w in found:
+        for ex in w["exercises"]:
+            for s in ex["sets"]:
+                reps = s.get("reps")
+                if not reps or reps <= 0:
+                    continue
+                key = (w["date"], _lift_name(ex["exercise"]), s.get("kg"))
+                grouped.setdefault(key, []).append(int(round(reps)))
+    return [
+        {"date": d, "exercise": e, "load": kg, "unit": "kg" if kg is not None else None, "reps": reps, "note": ""}
+        for (d, e, kg), reps in grouped.items()
+    ]
+
+
+def mirror_lifts(slug: str, snapshot: dict) -> dict:
+    """Replace the coach's lift log with Strong's sets. Rows told in chat are kept
+    only for today, and only until Strong has a workout for today (one still in
+    progress has not been uploaded yet).
+    The log as it was before the first rewrite is kept once, in strong/."""
+    rows = lift_rows(workouts(snapshot, slug))
+    if not rows:
+        return {"strong": 0, "kept_from_chat": 0, "dropped_from_chat": 0}
+    newest = max(r["date"] for r in rows)
+    old = ledger.read_log(slug, ledger.LIFTS)
+    from_chat = [r for r in old if r.get("src") != LIFT_SRC]
+    backup = strong_dir(slug) / LIFT_BACKUP
+    source = ledger.log_path(slug, ledger.LIFTS)
+    if from_chat and not backup.exists() and source.exists():
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, backup)
+    today = ledger.today_iso()
+    kept = [r for r in from_chat if r.get("date", "") >= today and r.get("date", "") > newest]
+    stamped: list[dict] = list(kept)
+    added = config.local_now().isoformat(timespec="seconds")
+    for row in sorted(rows, key=lambda r: (r["date"], r["exercise"], r["load"] if r["load"] is not None else -1)):
+        row.update(id=ledger._new_id(stamped), src=LIFT_SRC, added=added)
+        stamped.append(row)
+    ledger.write_log(slug, ledger.LIFTS, sorted(stamped, key=lambda r: r["date"]))
+    result = {"strong": len(rows), "kept_from_chat": len(kept), "dropped_from_chat": len(from_chat) - len(kept)}
+    if result["dropped_from_chat"]:
+        log.info("Lift log rewritten from Strong: %s", result)
     return result
 
 

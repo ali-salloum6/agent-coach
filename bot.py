@@ -1592,6 +1592,27 @@ async def cmd_strong_logout(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> N
     await update.message.reply_text("Strong is disconnected and its cached workouts are deleted.")
 
 
+async def _strong_sync_job(ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Keep the Strong copy and the lift log fresh without waiting for a question."""
+    if not strong.connected(AGENT.slug):
+        return
+    try:
+        await asyncio.to_thread(strong.ensure_fresh, AGENT.slug, strong.SYNC_MAX_AGE - 60)
+    except strong.StrongError as exc:
+        log.warning("Background Strong sync failed: %s", exc)
+    except Exception:
+        log.exception("Background Strong sync failed")
+
+
+def _schedule_strong_sync(application) -> None:
+    if not AGENT.strong_tool or application.job_queue is None:
+        return
+    application.job_queue.run_repeating(
+        _strong_sync_job, interval=strong.SYNC_MAX_AGE, first=30, name="strong_sync"
+    )
+    log.info("Strong sync scheduled every %d minutes", strong.SYNC_MAX_AGE // 60)
+
+
 _WEEKDAYS = ("sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday")
 
 
@@ -1704,6 +1725,7 @@ def main() -> None:
 
     app.post_init = _set_commands
     _schedule_weekly_review(app)
+    _schedule_strong_sync(app)
 
     log.info("Bot starting with agent=%s model=%s", AGENT.name, AGENT.default_model)
     app.run_polling()

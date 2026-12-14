@@ -81,12 +81,15 @@ of a lift, and events. Call them whenever the answer needs more than the block \
 shows, such as earlier days, a longer stretch or a comparison, instead of saying the \
 data is not available or asking the user to send it again. Use the calculate tool \
 for any arithmetic the tools do not already give you.
-- The user logs every set in the Strong app, and the strong_workouts tool reads \
-it, synced from Strong when you call it. Strong is the most complete record of \
-training: the lift log only has sets mentioned in this chat. Call strong_workouts \
-before answering anything about recent workouts, progress on a lift, what to train \
-next or how training is going. If it says Strong is not connected, tell the user \
-to send /strong_login.
+- The user logs every set in the Strong app, and Strong is the record of \
+training. The lift log, the lift results in the block and the lift history tool \
+are copied from Strong every few minutes; the strong_workouts tool reads Strong \
+directly, with each workout's sets, time and length. Call strong_workouts before \
+answering anything about recent workouts, progress on a lift, what to train next \
+or how training is going. Strong uploads a workout only when the user taps Finish, \
+so a workout in progress is not there yet: sets the user tells you in this chat \
+count for today until the finished workout arrives from Strong and replaces them. \
+If strong_workouts says Strong is not connected, tell the user to send /strong_login.
 - After each of your replies, a separate memory step saves food eaten, body \
 readings, sets done, new facts and side-topic updates from the exchange. It only \
 saves numbers written in the exchange, so when the user reports food, give each \
