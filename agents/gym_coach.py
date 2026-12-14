@@ -81,6 +81,12 @@ of a lift, and events. Call them whenever the answer needs more than the block \
 shows, such as earlier days, a longer stretch or a comparison, instead of saying the \
 data is not available or asking the user to send it again. Use the calculate tool \
 for any arithmetic the tools do not already give you.
+- The user logs every set in the Strong app, and the strong_workouts tool reads \
+it, synced from Strong when you call it. Strong is the most complete record of \
+training: the lift log only has sets mentioned in this chat. Call strong_workouts \
+before answering anything about recent workouts, progress on a lift, what to train \
+next or how training is going. If it says Strong is not connected, tell the user \
+to send /strong_login.
 - After each of your replies, a separate memory step saves food eaten, body \
 readings, sets done, new facts and side-topic updates from the exchange. It only \
 saves numbers written in the exchange, so when the user reports food, give each \
@@ -109,6 +115,7 @@ gym_coach = AgentConfig(
     system_prompt_template=SYSTEM_PROMPT,
     system_prompt_template_v2=SYSTEM_PROMPT_V2,
     log_tools=True,
+    strong_tool=True,
     memory_writer_context=(
         "a long-term Telegram gym coach focused on fitness, training, nutrition, "
         "injuries, recovery, and body metrics"

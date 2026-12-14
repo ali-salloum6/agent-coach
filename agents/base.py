@@ -26,6 +26,9 @@ class AgentConfig:
     # Under memory v2, the reply model may call the read-only log tools in
     # `coach_tools.py` (food, body readings, lifts, events, a calculator).
     log_tools: bool = False
+    # The reply model may call `strong_workouts` (strong.py), which reads the
+    # sets the user logs in the Strong app. Needs log_tools.
+    strong_tool: bool = False
 
     def build_system_prompt(self, memory: str, *, v2: bool = False) -> str:
         memory_section = memory.strip() if memory.strip() else "(nothing yet)"

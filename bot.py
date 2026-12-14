@@ -33,6 +33,7 @@ import memory_v2
 import phases
 import review
 import session_store
+import strong
 import stt
 import tts
 import writer_v2
@@ -691,6 +692,7 @@ TOOL_DRAFT_LABELS = {
     "lift_history": "Checking lift history",
     "events": "Checking events",
     "calculate": "Calculating",
+    "strong_workouts": "Checking Strong workouts",
 }
 
 
@@ -698,10 +700,16 @@ def _tool_kwargs() -> dict:
     """Log tools for the reply, for agents that have them under memory v2."""
     if not (memory_v2.enabled() and AGENT.log_tools):
         return {}
-    return {
-        "tools": coach_tools.SCHEMAS,
-        "run_tool": lambda name, arguments: coach_tools.run(AGENT.slug, name, arguments),
-    }
+    tools = list(coach_tools.SCHEMAS)
+    if AGENT.strong_tool:
+        tools.append(strong.SCHEMA)
+
+    def run_tool(name: str, arguments):
+        if name == "strong_workouts" and AGENT.strong_tool:
+            return strong.run_tool(AGENT.slug, arguments, ledger.today_iso())
+        return coach_tools.run(AGENT.slug, name, arguments)
+
+    return {"tools": tools, "run_tool": run_tool}
 
 
 async def _conversation_reply(
@@ -991,6 +999,11 @@ async def handle_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
         return
     user_text = update.message.text
     if not user_text:
+        return
+    # While /strong_login runs, its answers (e-mail, password, code) go to Strong
+    # only: never to the model, the session history or memory.
+    if _strong_login_step is not None:
+        await _strong_login_answer(update, user_text)
         return
 
     ts = config.format_local_time()
@@ -1459,6 +1472,119 @@ async def cmd_review(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     await _send_checkin(ctx.bot, update.effective_chat.id)
 
 
+# ---------------------------------------------------------------------------
+# Strong (strong.py): sign-in from Telegram and a status check.
+# The flow keeps the e-mail and the MFA challenge in memory only; the password
+# is passed straight to Strong and its message is deleted from the chat.
+
+_strong_login_step: str | None = None  # "email", "password", "code" or None
+_strong_login_state: dict = {}
+STRONG_LOGIN_TIMEOUT = 15 * 60
+
+
+def _strong_login_reset() -> None:
+    global _strong_login_step
+    _strong_login_step = None
+    _strong_login_state.clear()
+
+
+async def cmd_strong_login(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    global _strong_login_step
+    if not _is_allowed_user(update):
+        return
+    _strong_login_reset()
+    _strong_login_step = "email"
+    _strong_login_state["started"] = time.time()
+    await update.message.reply_text(
+        "Connecting Strong. Send the e-mail you sign in to Strong with, or \"cancel\" to stop.\n\n"
+        "Next I'll ask for your Strong password. I delete that message as soon as I've read it, "
+        "send it only to Strong, and never save it."
+    )
+
+
+async def _strong_delete(update: Update) -> None:
+    try:
+        await update.message.delete()
+    except TelegramError:
+        log.warning("Could not delete a Strong login message", exc_info=True)
+
+
+async def _strong_login_answer(update: Update, text: str) -> None:
+    global _strong_login_step
+    step = _strong_login_step
+    if text.strip().lower() in ("cancel", "/cancel", "stop"):
+        _strong_login_reset()
+        await update.message.reply_text("Strong sign-in stopped.")
+        return
+    if time.time() - _strong_login_state.get("started", 0) > STRONG_LOGIN_TIMEOUT:
+        if step == "password":
+            await _strong_delete(update)
+        _strong_login_reset()
+        await update.message.reply_text("The Strong sign-in timed out. Send /strong_login to start again.")
+        return
+    try:
+        if step == "email":
+            _strong_login_state["email"] = text.strip()
+            _strong_login_step = "password"
+            await update.message.reply_text("Now send your Strong password.")
+        elif step == "password":
+            await _strong_delete(update)
+            email = _strong_login_state.get("email", "")
+            mfa = await asyncio.to_thread(strong.login, AGENT.slug, email, text)
+            if mfa is None:
+                await _strong_login_done(update)
+            else:
+                _strong_login_state["mfa"] = mfa
+                _strong_login_step = "code"
+                await update.message.reply_text(
+                    "Password deleted from the chat. Strong has e-mailed you a 6-digit code: send it here."
+                )
+        elif step == "code":
+            await asyncio.to_thread(strong.submit_mfa_code, AGENT.slug, _strong_login_state["mfa"], text)
+            await _strong_login_done(update)
+    except strong.StrongError as exc:
+        if step == "password":
+            _strong_login_reset()
+            await update.message.reply_text(f"{exc} Send /strong_login to try again.")
+        else:
+            await update.message.reply_text(str(exc))
+
+
+async def _strong_login_done(update: Update) -> None:
+    _strong_login_reset()
+    try:
+        snapshot = await asyncio.to_thread(strong.sync, AGENT.slug)
+        found = await asyncio.to_thread(strong.workouts, snapshot, AGENT.slug)
+        last = f", the latest on {found[-1]['date']}" if found else ""
+        await update.message.reply_text(f"Strong is connected. I can see {len(found)} workouts{last}.")
+    except strong.StrongError as exc:
+        await update.message.reply_text(f"Strong is connected, but the first sync failed: {exc}")
+
+
+async def cmd_strong_status(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _is_allowed_user(update):
+        return
+    if not strong.connected(AGENT.slug):
+        await update.message.reply_text("Strong is not connected. Send /strong_login to connect it.")
+        return
+    try:
+        snapshot = await asyncio.to_thread(strong.sync, AGENT.slug)
+        found = await asyncio.to_thread(strong.workouts, snapshot, AGENT.slug)
+    except strong.StrongError as exc:
+        await update.message.reply_text(str(exc))
+        return
+    last = f" The latest is from {found[-1]['date']}." if found else ""
+    await update.message.reply_text(f"Strong is connected and synced: {len(found)} workouts.{last}")
+
+
+async def cmd_strong_logout(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _is_allowed_user(update):
+        return
+    _strong_login_reset()
+    strong.disconnect(AGENT.slug)
+    await update.message.reply_text("Strong is disconnected and its cached workouts are deleted.")
+
+
 _WEEKDAYS = ("sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday")
 
 
@@ -1495,6 +1621,9 @@ BOT_COMMANDS = [
 ]
 if memory_v2.enabled():
     BOT_COMMANDS.append(BotCommand("review", "Run the weekly check-in now"))
+if AGENT.strong_tool:
+    BOT_COMMANDS.append(BotCommand("strong_login", "Connect the Strong workout app"))
+    BOT_COMMANDS.append(BotCommand("strong_status", "Check the Strong connection and sync now"))
 
 
 async def _set_commands(application) -> None:
@@ -1546,6 +1675,10 @@ def main() -> None:
     app.add_handler(CommandHandler("read", cmd_read))
     app.add_handler(CommandHandler("openrouter_balance", cmd_openrouter_balance))
     app.add_handler(CommandHandler("review", cmd_review))
+    if AGENT.strong_tool:
+        app.add_handler(CommandHandler("strong_login", cmd_strong_login))
+        app.add_handler(CommandHandler("strong_status", cmd_strong_status))
+        app.add_handler(CommandHandler("strong_logout", cmd_strong_logout))
     app.add_handler(
         MessageHandler(
             (filters.PHOTO | filters.Document.IMAGE | filters.Document.PDF)

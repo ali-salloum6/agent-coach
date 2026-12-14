@@ -37,12 +37,19 @@ On Debian and Ubuntu, `/read` also needs `sudo apt install espeak-ng`. The first
 | `/read [on\|off]` | Reads the last reply aloud; `on` reads every reply |
 | `/review` | Runs the weekly check-in now (second memory only) |
 | `/openrouter_balance` | Shows what is left on the OpenRouter key |
+| `/strong_login`, `/strong_status`, `/strong_logout` | Connects the Strong workout app, syncs it now, or disconnects it (gym coach only) |
 
 ## Photos, PDFs and voice
 
 Photos and PDFs stay in the conversation until `/new`, so the model keeps seeing them. Each request carries the newest ones, at most 10 files and 20 MB; older ones are replaced by a note.
 
 Voice notes, audio files and round videos are transcribed on the server, so the audio never leaves it. The bot shows what it heard, then answers. Speech is taken as English unless `WHISPER_LANGUAGE` says otherwise, because detection can mistake accented English for another language.
+
+## Strong workouts
+
+The gym coach reads the sets logged in the Strong app through its `strong_workouts` tool (`strong.py`). Strong has no public API, so this uses the private API the Strong app itself uses; it only reads, and it can break when Strong changes that API.
+
+Connect it once with `/strong_login`: the bot asks for the Strong e-mail and password, deletes the password message at once and sends it only to Strong, then asks for the 6-digit code Strong e-mails the first time. Only the rotating tokens are kept, in `data/gym_coach/strong/token.json`. The tool syncs from Strong when its copy is more than 10 minutes old.
 
 ## How memory works
 
@@ -62,6 +69,7 @@ Both work the same way after a reply: the model proposes changes as JSON, code c
 | `writer_v2.py`, `support.py`, `numcheck.py` | The second memory's writer and its checks |
 | `memory_v2.py`, `ledger.py`, `cards.py`, `recall.py`, `brief.py` | What the coach sees: logs, cards, archive search, computed summaries |
 | `coach_tools.py` | The tools the coach calls to read the logs |
+| `strong.py` | Sign-in, sync and the workout tool for the Strong app |
 | `review.py`, `phases.py` | The weekly check-in, and changing phase |
 | `memory_writer.py`, `memory_ops.py`, `memory_template.py` | The first memory |
 | `stt.py`, `tts.py`, `attachments.py` | Speech in, speech out, photos and PDFs |
