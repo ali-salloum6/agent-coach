@@ -1545,11 +1545,16 @@ async def _strong_login_answer(update: Update, text: str) -> None:
             await asyncio.to_thread(strong.submit_mfa_code, AGENT.slug, _strong_login_state["mfa"], text)
             await _strong_login_done(update)
     except strong.StrongError as exc:
+        log.warning("Strong sign-in failed at the %s step: %s", step, exc)
         if step == "password":
             _strong_login_reset()
             await update.message.reply_text(f"{exc} Send /strong_login to try again.")
         else:
             await update.message.reply_text(str(exc))
+    except Exception:
+        log.exception("Strong sign-in crashed at the %s step", step)
+        _strong_login_reset()
+        await update.message.reply_text("The Strong sign-in hit an error on my side. Send /strong_login to try again.")
 
 
 async def _strong_login_done(update: Update) -> None:

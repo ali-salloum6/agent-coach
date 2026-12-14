@@ -219,12 +219,25 @@ def login(slug: str, email: str, password: str) -> MfaChallenge | None:
             redirect_url=body.get("redirectUrl") or f"https://auth.strongapp.com/auth/mfa/{body['challenge']}",
             message=body.get("messageToUser") or "Strong sent a verification code to your e-mail.",
         )
-    if r.status in (400, 401, 403):
-        raise StrongError("Strong did not accept that e-mail and password.")
     if not 200 <= r.status < 300:
-        raise StrongError(f"Strong sign-in failed (HTTP {r.status}).")
+        said = _strong_said(body)
+        log.warning("Strong login refused: HTTP %s, code=%s, message=%s",
+                    r.status, body.get("code"), said or "-")
+        detail = f" Strong said: {said}" if said else ""
+        if r.status in (401, 403):
+            raise StrongError(f"Strong did not accept that e-mail and password (HTTP {r.status}).{detail}")
+        raise StrongError(f"Strong sign-in failed (HTTP {r.status}).{detail}")
     _save_tokens(slug, body, device_id)
     return None
+
+
+def _strong_said(body: dict) -> str:
+    """Strong's own error text from a JSON answer, short, for the user and the log."""
+    for key in ("messageToUser", "message", "title", "error", "code"):
+        value = body.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()[:200]
+    return ""
 
 
 _ANTIFORGERY_RE = re.compile(r'name="__RequestVerificationToken"[^>]*\svalue="([^"]+)"')
@@ -242,6 +255,7 @@ def submit_mfa_code(slug: str, mfa: MfaChallenge, code: str) -> None:
     page = _request("GET", form_url, headers={"User-Agent": "Mozilla/5.0"}, opener=opener)
     token_match = _ANTIFORGERY_RE.search(page.text)
     if page.status != 200 or not token_match:
+        log.warning("Strong MFA form: HTTP %s, antiforgery token found=%s", page.status, bool(token_match))
         raise StrongError("Strong's code page did not load; the code may have expired. Send /strong_login again.")
     r = _request(
         "POST", form_url,
@@ -254,6 +268,7 @@ def submit_mfa_code(slug: str, mfa: MfaChallenge, code: str) -> None:
         found = _REDIRECT_RE.search(r.text)
         target = _html_unescape(found.group(1)) if found else None
     if not target:
+        log.warning("Strong MFA code refused: HTTP %s, redirect=%s", r.status, bool(r.location))
         if re.search(r"too many attempts", r.text, re.I):
             raise StrongError("Strong says too many attempts. Send /strong_login again for a new code.")
         raise StrongError("Strong did not accept that code. Check it and send it again.")
@@ -265,6 +280,7 @@ def submit_mfa_code(slug: str, mfa: MfaChallenge, code: str) -> None:
     v = _request("POST", f"{BASE_URL}/auth/mfa/verify",
                  json_body={"token": token, "challenge": challenge}, headers=CLIENT_HEADERS)
     if not 200 <= v.status < 300:
+        log.warning("Strong MFA verify: HTTP %s, message=%s", v.status, _strong_said(_loads(v.text)) or "-")
         raise StrongError(f"Strong did not finish the sign-in (HTTP {v.status}).")
     _save_tokens(slug, _loads(v.text), _device_id(slug))
 
