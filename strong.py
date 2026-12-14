@@ -79,6 +79,7 @@ class Response:
     status: int
     text: str
     location: str | None = None
+    url: str | None = None  # the final address, after any redirects the opener followed
 
 
 # ---------------------------------------------------------------------------
@@ -106,7 +107,7 @@ def _request(
     open_ = (opener or _NO_REDIRECT).open
     try:
         with open_(req, timeout=TIMEOUT) as r:
-            return Response(r.status, r.read().decode("utf-8", "replace"), r.headers.get("Location"))
+            return Response(r.status, r.read().decode("utf-8", "replace"), r.headers.get("Location"), r.geturl())
     except urllib.error.HTTPError as e:
         return Response(e.code, e.read().decode("utf-8", "replace"), e.headers.get("Location"))
     except (urllib.error.URLError, TimeoutError, OSError) as e:
@@ -240,8 +241,19 @@ def _strong_said(body: dict) -> str:
     return ""
 
 
-_ANTIFORGERY_RE = re.compile(r'name="__RequestVerificationToken"[^>]*\svalue="([^"]+)"')
+_ANTIFORGERY_RE = re.compile(
+    r'<input[^>]*name="__RequestVerificationToken"[^>]*\svalue="([^"]+)"'
+    r'|<input[^>]*\svalue="([^"]+)"[^>]*name="__RequestVerificationToken"'
+)
 _REDIRECT_RE = re.compile(r'(?:window\.location\s*=\s*|data-redirect=)"([^"]+)"')
+
+
+_FORM_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 "
+                  "(KHTML, like Gecko) Mobile/15E148",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+}
 
 
 def submit_mfa_code(slug: str, mfa: MfaChallenge, code: str) -> None:
@@ -250,18 +262,24 @@ def submit_mfa_code(slug: str, mfa: MfaChallenge, code: str) -> None:
     if len(code) != 6:
         raise StrongError("The code should be 6 digits.")
     jar = http.cookiejar.CookieJar()
-    opener = urllib.request.build_opener(_NoRedirect(), urllib.request.HTTPCookieProcessor(jar))
-    form_url = f"{mfa.redirect_url}?redirectUrl={urllib.parse.quote(MFA_CALLBACK, safe='')}"
-    page = _request("GET", form_url, headers={"User-Agent": "Mozilla/5.0"}, opener=opener)
+    cookies = urllib.request.HTTPCookieProcessor(jar)
+    sep = "&" if "?" in mfa.redirect_url else "?"
+    form_url = f"{mfa.redirect_url}{sep}redirectUrl={urllib.parse.quote(MFA_CALLBACK, safe='')}"
+    # The form page may redirect (as a browser would follow); the POST must not,
+    # because its redirect goes to the made-up callback address.
+    page = _request("GET", form_url, headers=_FORM_HEADERS,
+                    opener=urllib.request.build_opener(cookies))
     token_match = _ANTIFORGERY_RE.search(page.text)
     if page.status != 200 or not token_match:
-        log.warning("Strong MFA form: HTTP %s, antiforgery token found=%s", page.status, bool(token_match))
-        raise StrongError("Strong's code page did not load; the code may have expired. Send /strong_login again.")
+        log.warning("Strong MFA form: HTTP %s, host=%s, antiforgery token found=%s, %d bytes",
+                    page.status, urllib.parse.urlsplit(page.url or form_url).netloc,
+                    bool(token_match), len(page.text))
+        raise StrongError(f"Strong's code page did not load (HTTP {page.status}). Send /strong_login again.")
     r = _request(
-        "POST", form_url,
+        "POST", page.url or form_url,
         form={"Code": code, "ChallengeId": mfa.challenge, "RedirectUrl": MFA_CALLBACK,
-              "__RequestVerificationToken": _html_unescape(token_match.group(1))},
-        headers={"User-Agent": "Mozilla/5.0"}, opener=opener,
+              "__RequestVerificationToken": _html_unescape(token_match.group(1) or token_match.group(2))},
+        headers=_FORM_HEADERS, opener=urllib.request.build_opener(_NoRedirect(), cookies),
     )
     target = r.location if r.location and "token=" in r.location else None
     if not target:
