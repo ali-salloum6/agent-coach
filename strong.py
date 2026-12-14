@@ -46,8 +46,10 @@ PAGE_LIMIT = 200  # Strong rejects anything above 200.
 SYNC_MAX_AGE = 10 * 60  # seconds
 CATALOG_MAX_AGE = 24 * 3600
 TIMEOUT = 30
-# A callback the MFA form echoes the redeemed token onto; it is never fetched.
-MFA_CALLBACK = "https://agent-coach.local/strong-mfa"
+# The address the Strong app registers for finished MFA challenges. Strong's code
+# page only serves its form for this one; the page answers a correct code with a
+# link to it carrying the token, which is read here and never opened.
+MFA_CALLBACK = "strongapp://mfa-redirect"
 CLIENT_HEADERS = {
     "X-Client-Platform": "ios",
     "X-Client-Version": "6.4.2",
@@ -363,17 +365,19 @@ def submit_mfa_code(slug: str, mfa: MfaChallenge, code: str) -> None:
     else:
         fields["Code"] = code
     for key in list(fields):
-        if key.lower() == "redirecturl":
+        if key.lower() == "redirecturl" and not fields[key]:
             fields[key] = MFA_CALLBACK
         elif key.lower() == "challengeid" and not fields[key]:
             fields[key] = mfa.challenge
     post_url = urllib.parse.urljoin(page.url, form["action"]) if form["action"] else page.url
     r = _request("POST", post_url, form=fields, headers=_FORM_HEADERS,
                  opener=urllib.request.build_opener(_NoRedirect(), cookies))
-    target = r.location if r.location and "token=" in r.location else None
+    target = _mfa_link(r.location or "") or _mfa_link(_html_unescape(r.text))
     if not target:
         found = _REDIRECT_RE.search(r.text)
         target = _html_unescape(found.group(1)) if found else None
+        if target and "token=" not in target:
+            target = None
     if not target:
         after = _Forms()
         after.feed(r.text)
@@ -394,6 +398,12 @@ def submit_mfa_code(slug: str, mfa: MfaChallenge, code: str) -> None:
         log.warning("Strong MFA verify: HTTP %s, message=%s", v.status, _strong_said(_loads(v.text)) or "-")
         raise StrongError(f"Strong did not finish the sign-in (HTTP {v.status}).")
     _save_tokens(slug, _loads(v.text), _device_id(slug))
+
+
+def _mfa_link(text: str) -> str | None:
+    """The strongapp://mfa-redirect?challenge=…&token=… link in a header or page, if any."""
+    found = re.search(re.escape(MFA_CALLBACK) + r"""[^\s"'<>`]*""", text)
+    return found.group(0) if found and "token=" in found.group(0) else None
 
 
 def _html_unescape(text: str) -> str:

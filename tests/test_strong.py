@@ -93,14 +93,14 @@ class FakeStrong:
                     '<form id="verifyForm" method="post">'
                     '<input id="codeInput" name="Code" />'
                     '<input id="ChallengeId" name="ChallengeId" type="hidden" value="ch-1" />'
-                    '<input id="RedirectUrl" name="RedirectUrl" type="hidden" value="x" />'
+                    '<input value="strongapp&#x3A;&#x2F;&#x2F;mfa-redirect" name="RedirectUrl" type="hidden" />'
                     '<input name="__RequestVerificationToken" type="hidden" value="af&#x2B;1" /></form>'))
             assert form["__RequestVerificationToken"] == "af+1"
             assert form["ChallengeId"] == "ch-1"
             assert form["RedirectUrl"] == strong.MFA_CALLBACK
             if form["Code"] != "123456":
                 return strong.Response(200, "<p>Invalid code</p>")
-            return strong.Response(200, '<script>window.location = "https://agent-coach.local/strong-mfa?challenge=ch-1&amp;token=t-9"</script>')
+            return strong.Response(200, '<div id="done" data-redirect="strongapp&#x3A;&#x2F;&#x2F;mfa-redirect?challenge=ch-1&amp;token=t-9"></div>')
         if url.endswith("/auth/mfa/verify"):
             assert json_body == {"token": "t-9", "challenge": "ch-1"}
             return strong.Response(200, tokens)
