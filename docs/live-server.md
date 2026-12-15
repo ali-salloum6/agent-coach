@@ -1,6 +1,8 @@
 # Live server access
 
-**Deployments:** change the repo locally, **commit**, **push**, then on the server `cd ~/repo/agent-coach && git pull --ff-only` and **`systemctl restart agent-coach.service agent-lifecoach.service`**. Restart only the enabled bots: restarting `agent-german` or `agent-supernova` would start them. Do not edit application code on the server outside git (env files under `EnvironmentFile` are the exception).
+**Deployments go through GitHub.** Commit and push (from anywhere, the server included), then on the server run **`cd ~/repo/agent-coach && scripts/deploy.sh`**. It refuses while tracked files have uncommitted changes, pushes any server commit GitHub lacks, fast-forwards to GitHub's `main`, runs the tests and restarts `agent-coach` and `agent-lifecoach`. Restart only the enabled bots: restarting `agent-german` or `agent-supernova` would start them. Do not edit application code on the server outside git (env files under `EnvironmentFile` are the exception).
+
+The server pushes with its own deploy key (`/root/.ssh/agent_coach_deploy`, SSH host alias `github-agent-coach` in `/root/.ssh/config`), which needs write access in the repo's deploy keys. Fetches use the public HTTPS address. A `post-commit` hook in the server checkout (`.git/hooks/post-commit`, not in the repo) pushes every commit made there at once, so a change made on the server is on GitHub before it is deployed.
 
 To inspect or debug the production deployment:
 
