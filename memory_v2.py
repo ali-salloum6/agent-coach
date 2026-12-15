@@ -106,6 +106,17 @@ def pop_pending(agent_slug: str, pid: str) -> dict[str, Any] | None:
     return None
 
 
+def update_pending(agent_slug: str, pid: str, **fields: Any) -> bool:
+    """Set fields on a waiting proposal, such as when its Telegram card was sent."""
+    state = _pending_state(agent_slug)
+    for item in state["items"]:
+        if item["id"] == pid:
+            item.update(fields)
+            _write_json(_json_path(agent_slug, "pending.json"), state)
+            return True
+    return False
+
+
 def remember_chat(agent_slug: str, chat_id: int) -> None:
     """Store the user's chat id so the weekly review can message them."""
     path = _json_path(agent_slug, "chat.json")

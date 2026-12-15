@@ -11,9 +11,10 @@ from datetime import datetime, time as dtime, timedelta
 from zoneinfo import ZoneInfo
 
 import httpx
-from telegram import BotCommand, InputFile, Update
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, InputFile, Update
 from telegram.ext import (
     ApplicationBuilder,
+    CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
     MessageHandler,
@@ -31,6 +32,7 @@ import llm
 import memory
 import memory_v2
 import phases
+import proposals
 import review
 import session_store
 import strong
@@ -1012,6 +1014,10 @@ async def handle_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
     if _strong_login_step is not None:
         await _strong_login_answer(update, user_text)
         return
+    # After Edit on a playbook card, the next message is the new wording.
+    if _proposal_edit:
+        await _proposal_edit_answer(update, user_text)
+        return
 
     ts = config.format_local_time()
     await _conversation_reply(
@@ -1439,6 +1445,8 @@ async def _background_extract(
                 AGENT.slug, user_text, assistant_reply,
                 writer_model=chat_model, has_attachment=has_attachment,
             )
+            if _app is not None:
+                await _send_proposal_cards(_app.bot)
         else:
             await memory.extract_and_save(
                 AGENT.slug, user_text, assistant_reply, chat_model=chat_model
@@ -1639,6 +1647,154 @@ async def _strong_sync_job(ctx: ContextTypes.DEFAULT_TYPE) -> None:
         log.exception("Background Strong sync failed")
 
 
+# Playbook proposals (proposals.py): each one the coach makes is sent as a card
+# with Accept, Edit and Reject buttons. Only the user's press, or the wording
+# they send after Edit, changes the playbook.
+
+_app = None  # the running Application, so the memory step can send cards
+_proposal_cards_lock = asyncio.Lock()
+_proposal_edit: dict = {}  # {"pid", "started", "chat_id", "message_id"} while an edit waits
+PROPOSAL_EDIT_TIMEOUT = 30 * 60
+
+
+def _proposal_keyboard(pid: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton("✅ Accept", callback_data=proposals.callback_data(proposals.ACCEPT, pid)),
+        InlineKeyboardButton("✏️ Edit", callback_data=proposals.callback_data(proposals.EDIT, pid)),
+        InlineKeyboardButton("❌ Reject", callback_data=proposals.callback_data(proposals.REJECT, pid)),
+    ]])
+
+
+async def _send_proposal_cards(bot) -> int:
+    """Send a card for every waiting proposal that has none yet. Returns how many were sent."""
+    if not memory_v2.enabled():
+        return 0
+    chat_id = memory_v2.chat_id(AGENT.slug)
+    if chat_id is None:
+        return 0
+    sent = 0
+    async with _proposal_cards_lock:
+        for item in proposals.unsent(AGENT.slug):
+            try:
+                message = await bot.send_message(
+                    chat_id, proposals.card_html(item), parse_mode="HTML",
+                    reply_markup=_proposal_keyboard(item["id"]),
+                )
+            except TelegramError:
+                log.exception("Could not send the card for proposal %s", item["id"])
+                break
+            proposals.mark_sent(AGENT.slug, item["id"], message.message_id)
+            sent += 1
+    if sent:
+        log.info("Sent %d playbook proposal card(s)", sent)
+    return sent
+
+
+async def _proposal_cards_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    try:
+        await _send_proposal_cards(context.bot)
+    except Exception:
+        log.exception("Sending playbook proposal cards failed")
+
+
+async def _wait_for_memory_tasks() -> None:
+    """Let a running memory step finish, so a button and the memory step never write the playbook at once."""
+    running = [t for t in _memory_tasks if not t.done()]
+    if running:
+        await asyncio.wait(running, timeout=MEMORY_WRITE_WAIT_SECONDS)
+
+
+async def _close_card(bot, chat_id: int, message_id: int | None, item: dict, status: str) -> None:
+    if not message_id:
+        return
+    try:
+        await bot.edit_message_text(
+            proposals.card_html(item) + f"\n\n<b>{html.escape(status)}</b>",
+            chat_id=chat_id, message_id=message_id, parse_mode="HTML", reply_markup=None,
+        )
+    except TelegramError:
+        log.warning("Could not update the card for proposal %s", item["id"], exc_info=True)
+
+
+async def handle_proposal_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if query is None:
+        return
+    if not _is_allowed_user(update):
+        await query.answer()
+        return
+    parsed = proposals.parse_callback(query.data)
+    if parsed is None:
+        await query.answer()
+        return
+    action, pid = parsed
+    chat_id = query.message.chat_id if query.message else None
+    message_id = query.message.message_id if query.message else None
+    if action == proposals.EDIT:
+        if proposals.find(AGENT.slug, pid) is None:
+            await query.answer(f"{pid} is no longer waiting.", show_alert=True)
+            return
+        _proposal_edit.clear()
+        _proposal_edit.update(pid=pid, started=time.time(), chat_id=chat_id, message_id=message_id)
+        await query.answer()
+        await ctx.bot.send_message(
+            chat_id, f"Send the wording you want for {pid}. It replaces the proposed text and is saved "
+            "as accepted. Send \"cancel\" to keep the card open."
+        )
+        return
+    await _wait_for_memory_tasks()
+    try:
+        if action == proposals.ACCEPT:
+            item = proposals.accept(AGENT.slug, pid)
+            status = "✅ Accepted: added to the playbook."
+        else:
+            item = proposals.reject(AGENT.slug, pid)
+            status = "❌ Rejected."
+    except proposals.ProposalError as exc:
+        await query.answer(str(exc)[:190], show_alert=True)
+        return
+    except Exception:
+        log.exception("Answering proposal %s failed", pid)
+        await query.answer("Something went wrong; nothing was changed.", show_alert=True)
+        return
+    if _proposal_edit.get("pid") == pid:
+        _proposal_edit.clear()
+    await query.answer(status)
+    await _close_card(ctx.bot, chat_id, message_id, item, status)
+
+
+async def _proposal_edit_answer(update: Update, text: str) -> None:
+    state = dict(_proposal_edit)
+    _proposal_edit.clear()
+    pid = state["pid"]
+    if time.time() - state.get("started", 0) > PROPOSAL_EDIT_TIMEOUT:
+        await update.message.reply_text(f"The edit of {pid} timed out. Press Edit on its card again.")
+        return
+    if text.strip().lower() == "cancel":
+        await update.message.reply_text(f"Edit stopped; {pid} is still waiting.")
+        return
+    await _wait_for_memory_tasks()
+    try:
+        item = proposals.accept_edited(AGENT.slug, pid, text)
+    except proposals.ProposalError as exc:
+        await update.message.reply_text(f"{pid} was not saved: {exc}")
+        return
+    except Exception:
+        log.exception("Saving the edited proposal %s failed", pid)
+        await update.message.reply_text(f"Something went wrong; {pid} was not changed.")
+        return
+    status = "✏️ Accepted with your wording."
+    await update.message.reply_text(f"Saved to the playbook:\n{' '.join(text.split())}")
+    await _close_card(update.get_bot(), state.get("chat_id"), state.get("message_id"), item, status)
+
+
+def _schedule_proposal_cards(application) -> None:
+    """At startup, send cards for proposals that have none yet (the backlog included)."""
+    if not memory_v2.enabled() or application.job_queue is None:
+        return
+    application.job_queue.run_once(_proposal_cards_job, when=10, name="proposal_cards")
+
+
 def _schedule_strong_sync(application) -> None:
     if not AGENT.strong_tool or application.job_queue is None:
         return
@@ -1723,7 +1879,8 @@ def _telegram_request() -> HTTPXRequest:
 
 
 def main() -> None:
-    app = (
+    global _app
+    _app = app = (
         ApplicationBuilder()
         .token(config.TELEGRAM_BOT_TOKEN)
         .request(_telegram_request())
@@ -1749,6 +1906,7 @@ def main() -> None:
             handle_media,
         )
     )
+    app.add_handler(CallbackQueryHandler(handle_proposal_button, pattern=rf"^{proposals.CALLBACK_PREFIX}:"))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
     app.add_handler(
         MessageHandler((filters.VOICE | filters.AUDIO | filters.VIDEO_NOTE) & ~filters.COMMAND, handle_voice)
@@ -1761,6 +1919,7 @@ def main() -> None:
     app.post_init = _set_commands
     _schedule_weekly_review(app)
     _schedule_strong_sync(app)
+    _schedule_proposal_cards(app)
 
     log.info("Bot starting with agent=%s model=%s", AGENT.name, AGENT.default_model)
     app.run_polling()
