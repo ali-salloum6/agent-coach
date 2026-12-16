@@ -47,6 +47,8 @@ def reasoning_effort(model: str) -> str | None:
     """Reasoning effort sent for this model, or None to use the provider default."""
     if model.startswith("openai/gpt-6"):
         return config.OPENAI_REASONING_EFFORT
+    if model.startswith("anthropic/"):
+        return config.ANTHROPIC_REASONING_EFFORT
     if model.startswith("z-ai/glm-"):
         return "max"
     if model.startswith("google/"):
@@ -99,6 +101,46 @@ def _without_images(messages: list[dict]) -> list[dict]:
     return out
 
 
+_CACHE_MARK = {"type": "ephemeral"}
+
+
+def _cache_marked(message: dict) -> dict:
+    """A copy of the message whose last text part carries a cache breakpoint."""
+    content = message.get("content")
+    if isinstance(content, str):
+        if not content:
+            return message
+        return {**message, "content": [{"type": "text", "text": content, "cache_control": _CACHE_MARK}]}
+    if isinstance(content, list):
+        for i in range(len(content) - 1, -1, -1):
+            part = content[i]
+            if isinstance(part, dict) and part.get("type") == "text":
+                parts = list(content)
+                parts[i] = {**part, "cache_control": _CACHE_MARK}
+                return {**message, "content": parts}
+    return message
+
+
+def _with_cache_breakpoints(messages: list[dict]) -> list[dict]:
+    """Mark the system prompt and the newest user message for Anthropic's prompt cache.
+
+    Claude caches only up to marked points. The system prompt (instructions and
+    cards) is the same all conversation, and the newest user message, with its
+    live block, ends the prefix that every tool round of this reply resends, so
+    those parts are billed at a tenth of the input price once cached.
+    """
+    out = list(messages)
+    for i, message in enumerate(out):
+        if message.get("role") == "system":
+            out[i] = _cache_marked(message)
+            break
+    for i in range(len(out) - 1, -1, -1):
+        if out[i].get("role") == "user":
+            out[i] = _cache_marked(out[i])
+            break
+    return out
+
+
 def _build_request_body(
     messages: list[dict],
     model: str,
@@ -107,11 +149,14 @@ def _build_request_body(
     tools: list[dict] | None = None,
     tool_choice: str | None = None,
 ) -> dict:
+    # The history can hold earlier photos; a fallback or a model picked
+    # with /model may not read images.
+    messages = messages if reads_images(model) else _without_images(messages)
+    if model.startswith("anthropic/"):
+        messages = _with_cache_breakpoints(messages)
     body: dict = {
         "model": model,
-        # The history can hold earlier photos; a fallback or a model picked
-        # with /model may not read images.
-        "messages": messages if reads_images(model) else _without_images(messages),
+        "messages": messages,
         "max_tokens": config.MAX_OUTPUT_TOKENS,
         "provider": {"ignore": config.OPENROUTER_IGNORE_PROVIDERS},
     }
@@ -145,13 +190,21 @@ def _fallback_for_429(model: str, *, allow_fallback: bool) -> str | None:
 
 
 # Providers under load sometimes answer with HTTP 200 and an error payload
-# instead of a 429 (GPT-6.1 Sol: "high demand ... exceeds the maximum usage
-# size allowed during peak load"). These get the same one-time fallback.
+# instead of a 429, or with a 502 (GPT-6.1 Sol on Azure: "high demand ...
+# exceeds the maximum usage size allowed during peak load"). These get the same
+# one-time fallback.
 _CAPACITY_ERROR_RE = re.compile(r"high demand|maximum usage size|overloaded|over capacity", re.I)
+# HTTP codes that mean "busy or unreachable now", not "this request is wrong".
+_BUSY_STATUSES = frozenset({429, 502, 503, 529})
 
 
 def is_capacity_error(message: str) -> bool:
     return bool(_CAPACITY_ERROR_RE.search(message or ""))
+
+
+def is_busy_response(status_code: int, text: str) -> bool:
+    """Whether an error response should move the request to the fallback model."""
+    return status_code in _BUSY_STATUSES or is_capacity_error(text)
 
 
 async def _chat_once(
@@ -189,12 +242,13 @@ async def _chat_once(
                     resp.text,
                 )
                 if (
-                    resp.status_code == 429
+                    is_busy_response(resp.status_code, resp.text)
                     and not state.get("fell_back")
                     and (fallback := _fallback_for_429(current_model, allow_fallback=allow_fallback))
                 ):
                     log.warning(
-                        "Rate limited on %s, retrying with %s",
+                        "HTTP %s on %s, retrying with %s",
+                        resp.status_code,
                         current_model,
                         fallback,
                     )
@@ -551,6 +605,13 @@ async def _chat_stream_attempt(
     yield ("_end", {"tool_calls": calls, "reasoning_details": reasoning_details})
 
 
+def _error_text(response: httpx.Response) -> str:
+    try:
+        return response.text
+    except httpx.ResponseNotRead:
+        return ""
+
+
 async def _chat_stream_round(
     messages: list[dict],
     state: dict,
@@ -594,12 +655,14 @@ async def _chat_stream_round(
                 raise
         except httpx.HTTPStatusError as e:
             if (
-                e.response.status_code == 429
+                not yielded
+                and is_busy_response(e.response.status_code, _error_text(e.response))
                 and not state.get("fell_back")
                 and (fallback := _fallback_for_429(current_model, allow_fallback=allow_fallback))
             ):
                 log.warning(
-                    "Rate limited on %s, retrying stream with %s",
+                    "HTTP %s on %s, retrying stream with %s",
+                    e.response.status_code,
                     current_model,
                     fallback,
                 )
