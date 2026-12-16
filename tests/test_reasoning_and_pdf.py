@@ -162,8 +162,13 @@ class NewConversationMessageTests(unittest.IsolatedAsyncioTestCase):
         text = await self._reply_for("openai/gpt-6.1-sol")
         self.assertIn("Reasoning effort: <code>xhigh</code>", text)
 
+    async def test_shows_claude_effort(self) -> None:
+        with patch.object(config, "ANTHROPIC_REASONING_EFFORT", "medium"):
+            text = await self._reply_for("anthropic/claude-sonnet-5.5")
+        self.assertIn("Reasoning effort: <code>medium</code>", text)
+
     async def test_shows_provider_default_when_no_effort_is_sent(self) -> None:
-        text = await self._reply_for("anthropic/claude-opus-5.5")
+        text = await self._reply_for("moonshotai/kimi-k3.1-pro")
         self.assertIn("Reasoning effort: <code>provider default</code>", text)
 
 
