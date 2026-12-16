@@ -975,7 +975,7 @@ async def _conversation_reply(
     if fallback_info := response_meta.get("fallback_used"):
         original, fallback = fallback_info
         await update.message.reply_text(
-            f"⚠️ Rate limited on <code>{html.escape(original)}</code>; "
+            f"⚠️ <code>{html.escape(original)}</code> was busy or rate limited; "
             f"response was generated with <code>{html.escape(fallback)}</code>.",
             parse_mode="HTML",
         )
@@ -1193,11 +1193,20 @@ def _keep_in_library(items: list[dict], downloads: list[tuple[str, bytes, str, s
             task.add_done_callback(_library_tasks.discard)
 
 
+def _photo_size(sizes):
+    """The largest of Telegram's copies of a photo whose long side fits
+    MAX_PHOTO_SIDE (the smallest copy if none does)."""
+    fitting = [p for p in sizes if max(p.width, p.height) <= config.MAX_PHOTO_SIDE]
+    return max(fitting, key=lambda p: p.width * p.height) if fitting else min(
+        sizes, key=lambda p: p.width * p.height
+    )
+
+
 def _media_item_from_message(message) -> dict | None:
     if message.photo:
         return {
             "kind": "photo",
-            "file_id": message.photo[-1].file_id,
+            "file_id": _photo_size(message.photo).file_id,
             "caption": message.caption,
             "mime_type": "image/jpeg",
         }

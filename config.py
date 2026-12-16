@@ -35,16 +35,23 @@ OPENROUTER_IGNORE_PROVIDERS = ["modal"]
 
 # The OpenRouter account allows only zero-data-retention endpoints, without
 # "Safety Retention", so every model set here needs one (check `safety_retention`
-# at openrouter.ai/api/v1/endpoints/zdr). GPT-6.2 Sol has had none since
-# 2026-12-10; GPT-6.1 Sol and GPT-6 Luna pass through Azure.
-DEFAULT_MODEL = "openai/gpt-6.1-sol"
+# at openrouter.ai/api/v1/endpoints/zdr). Under that setting OpenAI models have
+# Azure alone (GPT-6.2 Sol has had no endpoint since 2026-12-10), and Azure
+# refuses large requests at peak load, photos above all. Claude models keep
+# Amazon Bedrock, Google Vertex and Azure, so OpenRouter can move a request to
+# another host when one is busy.
+DEFAULT_MODEL = "anthropic/claude-sonnet-5.5"
 # Reasoning effort sent for OpenAI GPT-6 models (low|medium|high|xhigh|max).
 OPENAI_REASONING_EFFORT = (
     os.environ.get("OPENAI_REASONING_EFFORT", "medium").strip().lower() or "medium"
 )
+# Reasoning effort sent for Anthropic Claude models (low|medium|high|max).
+ANTHROPIC_REASONING_EFFORT = (
+    os.environ.get("ANTHROPIC_REASONING_EFFORT", "medium").strip().lower() or "medium"
+)
 # Optional OpenAI answer length (low|medium|high); unset keeps the provider default (medium).
 OPENAI_VERBOSITY = os.environ.get("OPENAI_VERBOSITY", "").strip().lower() or None
-# GPT-6.1 Sol accepts text, image and PDF input, so attachment turns stay on the chat model.
+# Claude Sonnet 5.5 accepts text, image and PDF input, so attachment turns stay on the chat model.
 VISION_MODEL = DEFAULT_MODEL
 EXTRACTION_MODEL = "openai/gpt-6-luna"
 CHEAP_MODEL = "openai/gpt-6-luna"
@@ -79,13 +86,17 @@ MEMORY_VERSION = os.environ.get("MEMORY_VERSION", "1").strip() or "1"
 WEEKLY_REVIEW_DAY = os.environ.get("WEEKLY_REVIEW_DAY", "monday").strip().lower() or "monday"
 WEEKLY_REVIEW_TIME = os.environ.get("WEEKLY_REVIEW_TIME", "12:00").strip() or "12:00"
 
-# On a 429 rate limit, or a provider at capacity, retry once with this model.
-# Every fallback must be allowed by the OpenRouter account's zero-data-retention
-# setting; Gemini 3.8 Flash is not (checked 2026-11-13), so it is only a source.
+# On a 429 rate limit, a 502/503/529, or a provider at capacity, retry once
+# with this model. Every fallback must read photos and be allowed by the
+# OpenRouter account's zero-data-retention setting; Gemini 3.8 Flash is not
+# (checked 2026-11-13), so it is only a source. Claude and GPT fall back on
+# each other: different hosts, and both see photos.
 RATE_LIMIT_FALLBACK: dict[str, str] = {
-    "openai/gpt-6.2-sol": "moonshotai/kimi-k3.1-pro",
-    "openai/gpt-6.1-sol": "moonshotai/kimi-k3.1-pro",
-    "openai/gpt-6-luna": "moonshotai/kimi-k3.1-pro",
+    "anthropic/claude-sonnet-5.5": "openai/gpt-6.1-sol",
+    "anthropic/claude-opus-5.5": "anthropic/claude-sonnet-5.5",
+    "openai/gpt-6.2-sol": "anthropic/claude-sonnet-5.5",
+    "openai/gpt-6.1-sol": "anthropic/claude-sonnet-5.5",
+    "openai/gpt-6-luna": "anthropic/claude-sonnet-5.5",
     "z-ai/glm-5.3-flash": "z-ai/glm-5",
     "z-ai/glm-5.2": "z-ai/glm-5",
     "google/gemini-3.8-flash": "z-ai/glm-5",
@@ -122,6 +133,10 @@ def format_local_time(dt: datetime | None = None, *, with_label: bool = True) ->
 # user sends and to each request, which carries the newest files of the
 # conversation (attachments.py).
 MAX_VISION_IMAGES = int(os.environ.get("MAX_VISION_IMAGES", "10"))
+# Telegram keeps each photo in several sizes; the bot takes the largest whose
+# long side is at most this many pixels. Bigger ones add cost and request size,
+# not detail the model can use.
+MAX_PHOTO_SIDE = int(os.environ.get("MAX_PHOTO_SIDE", "1600"))
 MAX_IMAGE_BYTES = int(os.environ.get("MAX_IMAGE_BYTES", str(5 * 1024 * 1024)))
 # Telegram bots can download at most 20 MB per file.
 MAX_PDF_BYTES = int(os.environ.get("MAX_PDF_BYTES", str(20 * 1024 * 1024)))

@@ -19,7 +19,7 @@ import llm  # noqa: E402
 
 BUSY = {"error": {"message": "The system is currently experiencing high demand and cannot process your request. "
                              "Your request exceeds the maximum usage size allowed during peak load."}}
-PRIMARY, FALLBACK = "openai/gpt-6.1-sol", "moonshotai/kimi-k3.1-pro"
+PRIMARY, FALLBACK = "openai/gpt-6.1-sol", "anthropic/claude-sonnet-5.5"
 
 
 def _client_for(handler):

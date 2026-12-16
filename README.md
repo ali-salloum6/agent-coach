@@ -41,7 +41,7 @@ On Debian and Ubuntu, `/read` also needs `sudo apt install espeak-ng`. The first
 
 ## Photos, PDFs and voice
 
-Photos and PDFs stay in the conversation until `/new`, so the model keeps seeing them. Each request carries the newest ones, at most 10 files and 20 MB; older ones are replaced by a note.
+Photos and PDFs stay in the conversation until `/new`, so the model keeps seeing them. Photos are taken at up to 1600 pixels on the long side. Each request carries the newest ones, at most 10 files and 20 MB; older ones are replaced by a note.
 
 Voice notes, audio files and round videos are transcribed on the server, so the audio never leaves it. The bot shows what it heard, then answers. Speech is taken as English unless `WHISPER_LANGUAGE` says otherwise, because detection can mistake accented English for another language.
 
