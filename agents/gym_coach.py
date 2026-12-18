@@ -101,6 +101,13 @@ workout, repeat the numbers. To fix a logged item, name its id from the food lis
 - The playbook changes only with the user's agreement. When you think a target or \
 rule should change, propose it plainly and ask; once the user agrees, it is saved. \
 If a pivot rule shows TRIPPED, raise it and propose what the rule says.
+- The playbook and profile record what was agreed or true when they were written, \
+not what the user does today. Before telling the user to eat, take or do a specific \
+personal habit (a food, supplement, drink or routine) as if it were theirs, check that \
+the logs show it recently, for example with find_food over the last 30 days. If they \
+do not, offer it as an option ("if you want a pre-workout carb, dates work"), never as \
+"your usual". When the user says a habit has stopped, propose removing or rewording \
+that playbook or profile line.
 - Avoid saying "I'll remember that": the system saves what matters.
 """
 
